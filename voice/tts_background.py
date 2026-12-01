@@ -1,9 +1,9 @@
-"""Thread-backed TTS tasks for Streamlit.
+"""Thread-backed Piper TTS tasks for Streamlit.
 
 The Streamlit script submits a task and immediately renders the assistant text.
-This module synthesizes in a daemon thread and publishes thread-safe queue
-messages as each MP3 segment becomes available. It deliberately never touches
-Streamlit APIs or session state from the worker thread.
+This module synthesizes WAV audio in a daemon thread and publishes thread-safe
+queue messages as each WAV segment becomes available. It deliberately never
+touches Streamlit APIs or session state from the worker thread.
 """
 
 from __future__ import annotations
@@ -11,12 +11,14 @@ from __future__ import annotations
 import asyncio
 import queue
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from voice.tts_adapter import (
-    FALLBACK_VOICE,
     DEFAULT_VOICE,
+    FALLBACK_VOICE,
+    MAX_CHUNK_CHARS,
     TTSResult,
     TTSTaskCancelled,
     synthesize_text,
@@ -28,13 +30,53 @@ class _TaskState:
     events: queue.Queue = field(default_factory=queue.Queue)
     cancel_event: threading.Event = field(default_factory=threading.Event)
     thread: Optional[threading.Thread] = None
+    created_at: float = field(default_factory=time.monotonic)
 
 
 _TASKS: dict[str, _TaskState] = {}
 _TASKS_LOCK = threading.Lock()
 # Serialize separate user turns within this Python process to avoid parallel
-# bursts of Edge TTS WebSocket connections.
+# local Piper TTS synthesis runs competing for CPU.
 _SYNTHESIS_LOCK = threading.Lock()
+
+
+def _drain_queue(q: queue.Queue) -> None:
+    """Empty buffered audio/event references from an evicted task queue."""
+    while True:
+        try:
+            q.get_nowait()
+        except queue.Empty:
+            break
+
+
+def _evict_stale_tasks(max_age_seconds: float = 300.0, max_tasks: int = 16) -> None:
+    """Evict expired or excess tasks from ``_TASKS`` (caller holds ``_TASKS_LOCK``)."""
+    now = time.monotonic()
+    expired_ids = [
+        tid
+        for tid, st_obj in _TASKS.items()
+        if (now - st_obj.created_at) >= max_age_seconds
+    ]
+    for tid in expired_ids:
+        st_obj = _TASKS.pop(tid, None)
+        if st_obj is not None:
+            st_obj.cancel_event.set()
+            _drain_queue(st_obj.events)
+
+    if len(_TASKS) >= max_tasks:
+        ordered = sorted(
+            _TASKS.items(),
+            key=lambda item: (
+                bool(item[1].thread is not None and item[1].thread.is_alive()),
+                item[1].created_at,
+            ),
+        )
+        excess = len(_TASKS) - max_tasks + 1
+        for tid, _ in ordered[:excess]:
+            st_obj = _TASKS.pop(tid, None)
+            if st_obj is not None:
+                st_obj.cancel_event.set()
+                _drain_queue(st_obj.events)
 
 
 def submit_tts_task(
@@ -45,9 +87,9 @@ def submit_tts_task(
     fallback_voice: Optional[str] = FALLBACK_VOICE,
     rate: str = "+0%",
     volume: str = "+0%",
-    max_chunk_chars: int = 420,
+    max_chunk_chars: int = MAX_CHUNK_CHARS,
 ) -> None:
-    """Start one TTS task in the background. Raises if task_id already exists."""
+    """Start one Piper TTS task in the background. Raises if task_id already exists."""
     if not task_id or not isinstance(text, str) or not text.strip():
         raise ValueError("task_id và text không được để trống.")
 
@@ -55,6 +97,7 @@ def submit_tts_task(
     with _TASKS_LOCK:
         if task_id in _TASKS:
             raise ValueError(f"Tác vụ TTS đã tồn tại: {task_id}")
+        _evict_stale_tasks()
         _TASKS[task_id] = state
 
     def publish_progress(progress: dict[str, Any]) -> None:

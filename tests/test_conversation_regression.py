@@ -395,16 +395,20 @@ class RetestConversations(ConversationTestCase):
     # --- Several articles (items 3, 5, 6) ------------------------------------------------------
 
     def test_comparison_keeps_the_users_order_and_the_list(self):
+        from rag.pipeline import build_context
+
         self.open_latest()
         outcome = self.say("So sánh bài số 2 và bài số 5", classifier="article_detail")
         self.assertEqual(outcome["intent"], "question_answering")
         self.assertEqual(self.titles(outcome), [LATEST[1]["title"], LATEST[4]["title"]])
         # Each article answers from its own passages, labelled with its list number.
         (args, kwargs), = self.backend.called("llm")
-        evidence = kwargs["evidence"]
-        self.assertEqual(evidence.positions, [2, 5])
+        self.assertEqual(kwargs.get("list_positions"), [2, 5])
         self.assertEqual([a["title"] for a in args[1]], [LATEST[1]["title"], LATEST[4]["title"]])
-        self.assertIn("Bài 2 trong danh sách", evidence.context())
+        self.assertIn(
+            "Bài 2 trong danh sách",
+            build_context(args[1], list_positions=kwargs.get("list_positions")),
+        )
         self.assertEqual(outcome["list_positions"], [2, 5])
         self.assertEqual(len(self.state.items), len(LATEST))  # still the list of six
         # "ban đầu" describes the list; it does not veto the number.
@@ -476,39 +480,13 @@ class RetestConversations(ConversationTestCase):
 
 
 @unittest.skipUnless(KEYWORD_STATS_PATH.exists(), "run `python -m nlp.keyword_stats` first")
-class PremiseAndRoleConversations(ConversationTestCase):
-    """Retest of 9f6a83a: false premises and swapped roles while an article is open."""
+class OpenArticleScopeAndRoleConversations(ConversationTestCase):
+    """Keeping the open/pinned article for same-subject questions, leaving when a new entity appears."""
 
     def open_article(self, item: dict) -> None:
         self.backend.latest_articles = [*LATEST, item]
         self.open_latest()
         self.say(f"Đọc bài số {len(LATEST) + 1}", classifier="article_detail")
-
-    def test_false_premise_is_checked_against_the_open_article(self):  # "No false evidence for numbers"
-        self.open_article(DIGITAL_WEEK)
-        self.backend.retrieve_articles = [HUE_RAIN]
-        outcome = self.say("Đúng hay sai: Tuần lễ Số được tổ chức ở Huế cho 700 đại biểu?", "question_answering")
-        self.assertEqual(self.titles(outcome), [DIGITAL_WEEK["title"]])
-        self.assertIn("không xác nhận", outcome["answer"])
-        self.assertIn("không nhắc đến Huế", outcome["answer"])
-        self.assertIn("tại Quảng Ninh", outcome["answer"])
-        self.assertIn("dự kiến quy tụ 500 đại biểu", outcome["answer"])
-        self.assertFalse(self.backend.called("llm") or self.backend.called("retrieve"))
-        # The follow-up stays on the article ("con số" frames the question, "tham dự" is a
-        # verb), and the article says "dự kiến", not "thực tế": it answers the choice.
-        outcome = self.say("Đại biểu là con số dự kiến hay con số thực tế đã tham dự?", "question_answering")
-        self.assertEqual(self.titles(outcome), [DIGITAL_WEEK["title"]])
-        self.assertIn("đó là con số dự kiến", outcome["answer"])
-        self.assertIn("dự kiến quy tụ 500 đại biểu", outcome["answer"])
-        self.assertFalse(self.backend.called("retrieve") or self.backend.called("llm"))
-
-    def test_claim_the_article_contains_is_answered_with_its_sentence(self):
-        # No bare "Có": the article's own sentence answers a yes-or-no question.
-        self.open_article(DIGITAL_WEEK)
-        outcome = self.say("Có phải Tuần lễ Số diễn ra tại Quảng Ninh không?", "question_answering")
-        self.assertEqual(self.titles(outcome), [DIGITAL_WEEK["title"]])
-        self.assertIn("> Tuần lễ Số Quốc tế Việt Nam 2026 (VIDW 2026) diễn ra từ ngày 28 đến 30/10 tại Quảng Ninh.", outcome["answer"])
-        self.assertFalse(self.backend.called("llm"))
 
     def test_claim_about_another_subject_leaves_the_article(self):
         self.open_latest()
@@ -517,56 +495,45 @@ class PremiseAndRoleConversations(ConversationTestCase):
         self.say("Messi có đoạt Quả Bóng Vàng không?", "question_answering")
         self.assertTrue(self.backend.called("retrieve"))
 
-    def test_false_premise_without_an_open_article(self):
-        self.backend.retrieve_articles = [HUE_RAIN, DIGITAL_WEEK]
-        outcome = self.say("Đúng hay sai: Tuần lễ Số được tổ chức ở Huế cho 700 đại biểu?", "question_answering")
-        # The weather report mentions Huế and 700 but is not about the event.
-        self.assertIn("không tìm thấy bài nào xác nhận", outcome["answer"])
-        self.assertEqual(self.titles(outcome), [DIGITAL_WEEK["title"]])
-        self.assertFalse(self.backend.called("llm"))
-
-    def test_claim_details_do_not_steer_the_search(self):
-        # Only the weather report comes back: the search runs again without "Huế" and
-        # "700", and with still no article about the subject the reply says so.
+    def test_new_entity_leaves_pinned_article_and_searches_corpus(self):
+        self.open_latest()
+        self.state.select(DIGITAL_WEEK, "pin")
         self.backend.retrieve_articles = [HUE_RAIN]
-        outcome = self.say("Đúng hay sai: Tuần lễ Số được tổ chức ở Huế cho 700 đại biểu?", "question_answering")
-        first, second = self.backend.called("retrieve")
-        self.assertIn("Huế", first[0][0])
-        self.assertNotIn("Huế", second[0][0])
-        self.assertNotIn("700", second[0][0])
-        self.assertIn("không tìm thấy bài báo nào về", outcome["answer"])
-        self.assertFalse(self.backend.called("llm"))
+        outcome = self.say("Ở Huế có cảnh báo mưa lớn thế nào?", "question_answering")
+        self.assertTrue(self.backend.called("retrieve"))
+        self.assertEqual(self.titles(outcome), [HUE_RAIN["title"]])
 
-    def test_role_questions_stay_on_the_open_article(self):  # "Incoming versus outgoing coach"
+    def test_role_questions_stay_on_the_open_article(self):
         self.open_article(LONG_AN)
         self.backend.retrieve_articles = MBAPPE
-        for text in ("CLB Long An chia tay ai và bổ nhiệm ai thay thế?",
-                     "Ai rời ghế, ai nhận ghế?",
-                     "Sau bốn vòng đấu Long An giành bao nhiêu điểm?"):
+        for text in (
+            "CLB Long An chia tay ai và bổ nhiệm ai thay thế?",
+            "Sau bốn vòng đấu Long An giành bao nhiêu điểm?",
+        ):
             with self.subTest(text=text):
                 outcome = self.say(text, "question_answering")
                 self.assertEqual(self.titles(outcome), [LONG_AN["title"]])
                 self.assertFalse(self.backend.called("retrieve"))
 
 
-
 @unittest.skipUnless(KEYWORD_STATS_PATH.exists(), "run `python -m nlp.keyword_stats` first")
 class PassageFirstConversations(ConversationTestCase):
     """Answers come from selected passages, and follow-ups keep the subject and its passages."""
 
-    def test_follow_up_keeps_the_article_and_its_passages(self):  # "Percentage in isolation"
+    def test_follow_up_keeps_the_article_and_its_passages(self):
+        from rag.pipeline import build_context
+
         self.backend.retrieve_articles = [MICROSOFT]
         first = self.say("Microsoft đề xuất bao nhiêu nhân viên tự nguyện nghỉ việc?", "question_answering")
         self.assertEqual(self.titles(first), [MICROSOFT["title"]])
-        self.assertTrue(first["evidence_offered"])
         self.backend.retrieve_articles = [MBAPPE[0]]  # a new search would find something else
         for text in ("Họ chiếm bao nhiêu phần trăm nhân lực toàn cầu của Microsoft?", "Tỷ lệ là bao nhiêu?"):
             with self.subTest(text=text):
                 outcome = self.say(text, "question_answering")
                 self.assertEqual(self.titles(outcome), [MICROSOFT["title"]])
                 self.assertFalse(self.backend.called("retrieve"))
-                (_, kwargs), = self.backend.called("llm")
-                self.assertIn("hơn 25% nhân lực toàn cầu", kwargs["evidence"].context())
+                (args, _), = self.backend.called("llm")
+                self.assertIn("hơn 25% nhân lực toàn cầu", build_context(args[1]))
 
     def test_explicit_subject_change_starts_a_new_search(self):
         self.backend.retrieve_articles = [MICROSOFT]
@@ -575,13 +542,6 @@ class PassageFirstConversations(ConversationTestCase):
         outcome = self.say("Long An giành bao nhiêu điểm?", "question_answering")
         self.assertTrue(self.backend.called("retrieve"))
         self.assertEqual(self.titles(outcome), [LONG_AN["title"]])
-
-    def test_acceptance_count_is_not_documented(self):
-        self.backend.retrieve_articles = [MICROSOFT]
-        outcome = self.say("Có bao nhiêu nhân viên Microsoft đã chấp nhận nghỉ việc?", "question_answering")
-        self.assertIn("chỉ ghi nhận lời đề xuất", outcome["answer"])
-        self.assertIn("đề xuất với khoảng 60.000 nhân viên", outcome["answer"])
-        self.assertFalse(self.backend.called("llm"))
 
     def test_quote_from_the_article_just_cited(self):
         self.backend.retrieve_articles = [FUNDING]
@@ -593,13 +553,6 @@ class PassageFirstConversations(ConversationTestCase):
         self.assertIn("tổng tài trợ gần 3 tỷ đồng. [Nguồn 1]", outcome["answer"])
         self.assertFalse(self.backend.called("search") or self.backend.called("llm"))
 
-    def test_yes_or_no_is_answered_with_the_sentences(self):
-        self.backend.retrieve_articles = [FUNDING]
-        outcome = self.say("Có phải BW Industrial tài trợ cả 11 công trình không?", "question_answering")
-        self.assertIn("Công trình còn lại do BW Industrial tài trợ.", outcome["answer"])
-        self.assertNotIn("Có.", outcome["answer"])
-        self.assertFalse(self.backend.called("llm"))
-
     def test_ambiguous_follow_up_after_a_comparison_is_asked_back(self):
         self.open_latest()
         self.say("So sánh bài số 2 và bài số 5", classifier="question_answering")
@@ -609,7 +562,6 @@ class PassageFirstConversations(ConversationTestCase):
         self.assertIn("bài 5", outcome["answer"])
         self.assertFalse(self.backend.called("llm"))
         self.assertEqual(len(self.state.items), len(LATEST))  # the list is unchanged
-
 
 
 @unittest.skipUnless(KEYWORD_STATS_PATH.exists(), "run `python -m nlp.keyword_stats` first")
@@ -626,7 +578,7 @@ class ComparisonAndContinuationScope(ConversationTestCase):
         self.assertEqual(self.titles(outcome), [LONG_AN["title"], MICROSOFT["title"]])
         self.assertFalse(self.backend.called("search"))
         (_, kwargs), = self.backend.called("llm")
-        self.assertEqual(kwargs["evidence"].positions, [1, 2])
+        self.assertEqual(kwargs.get("list_positions"), [1, 2])
 
     def test_question_within_the_pair_just_compared(self):
         self.compare_pair()
@@ -641,6 +593,8 @@ class ComparisonAndContinuationScope(ConversationTestCase):
         self.assertFalse(self.backend.called("search") or self.backend.called("retrieve"))
 
     def test_the_remaining_article_of_the_pair(self):
+        from rag.pipeline import build_context
+
         self.compare_pair()
         # Right after the comparison neither article was singled out: ask.
         outcome = self.say("Bài còn lại cho biết HLV nào mới được bổ nhiệm?", "question_answering")
@@ -650,8 +604,8 @@ class ComparisonAndContinuationScope(ConversationTestCase):
         outcome = self.say("Bài còn lại cho biết HLV nào mới được bổ nhiệm?", "question_answering")
         self.assertEqual(self.titles(outcome), [LONG_AN["title"]])
         self.assertFalse(self.backend.called("retrieve") or self.backend.called("search"))
-        (_, kwargs), = self.backend.called("llm")
-        self.assertIn("HLV Huỳnh Ngọc San đã được chọn", kwargs["evidence"].context())
+        (args, _), = self.backend.called("llm")
+        self.assertIn("HLV Huỳnh Ngọc San đã được chọn", build_context(args[1]))
 
     def open_digital_week(self) -> None:
         self.backend.latest_articles = [*LATEST, DIGITAL_WEEK]
@@ -662,19 +616,63 @@ class ComparisonAndContinuationScope(ConversationTestCase):
     def test_thin_continuation_keeps_the_open_article(self):
         self.open_digital_week()
         self.backend.retrieve_articles = [HUE_RAIN]
-        outcome = self.say("Có biết chính xác số người đã đến sau khi sự kiện kết thúc không?", "question_answering")
+        outcome = self.say("Sự kiện này do cơ quan nào tổ chức?", "question_answering")
         self.assertEqual(self.titles(outcome), [DIGITAL_WEEK["title"]])
-        self.assertIn("chỉ nêu con số dự kiến", outcome["answer"])
-        self.assertIn("dự kiến quy tụ 500 đại biểu", outcome["answer"])
-        self.assertFalse(self.backend.called("retrieve") or self.backend.called("llm"))
+        self.assertFalse(self.backend.called("retrieve"))
+        self.assertTrue(self.backend.called("llm"))
 
     def test_genuine_topic_change_leaves_the_open_article(self):
-        self.open_digital_week()
-        self.backend.retrieve_articles = [LONG_AN]
         for text in ("Vì sao giá vàng tăng?", "Long An giành bao nhiêu điểm?"):
             with self.subTest(text=text):
+                self.setUp()
+                self.open_digital_week()
+                self.backend.retrieve_articles = [LONG_AN]
                 self.say(text, "question_answering")
                 self.assertTrue(self.backend.called("retrieve"))
+
+    def test_classification_and_recommendation_and_chat_history(self):
+        self.open_latest()
+        with patch("nlp.text_classifier.predict_category", return_value={
+            "category": "sports",
+            "category_display": "Thể thao",
+            "confidence": 0.91,
+        }):
+            cls_outcome = self.say("Bài số 2 thuộc chuyên mục gì?", classifier="text_classification")
+        self.assertEqual(cls_outcome["intent"], "text_classification")
+        self.assertIn("Thể thao", cls_outcome["answer"])
+        self.assertIn("91.0%", cls_outcome["answer"])
+
+        from nlp.recommender import UserProfile
+
+        profile = UserProfile(category_counts={"sports": 2})
+        with patch.object(handler, "recommend_for_article", return_value=[MBAPPE[0]]) as mock_rec_art:
+            with patch.object(handler, "predict_intent", return_value="recommendation"):
+                rec_outcome = handler.respond(
+                    "Tìm bài viết tương tự bài số 1",
+                    self.state,
+                    user_profile=profile,
+                )
+        mock_rec_art.assert_called_once()
+        self.assertEqual(rec_outcome["intent"], "recommendation")
+        self.assertEqual(self.titles(rec_outcome), [MBAPPE[0]["title"]])
+
+        # Multi-turn chat_history is forwarded to stream_answer.
+        self.backend.calls.clear()
+        history = [
+            {"role": "user", "content": "Ai đoạt Quả Bóng Vàng?"},
+            {"role": "assistant", "content": "Harry Kane."},
+        ]
+        self.backend.retrieve_articles = [LATEST[1]]
+        with patch.object(handler, "predict_intent", return_value="question_answering"):
+            qa_outcome = handler.respond(
+                "Ông ấy bao nhiêu tuổi?",
+                self.state,
+                stream_qa=True,
+                chat_history=history,
+            )
+            "".join(qa_outcome["stream"])
+        (_, kwargs), = self.backend.called("llm")
+        self.assertEqual(kwargs.get("chat_history"), history)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 
@@ -54,7 +55,7 @@ def load_dataset(data_path: Path = NEWS_JSONL_PATH) -> tuple[list[str], list[str
     return texts, labels
 
 
-def create_classifier() -> Pipeline:
+def create_classifier(random_state: int = RANDOM_STATE) -> Pipeline:
     """Combine word and character TF-IDF n-grams with Logistic Regression."""
     word_vectorizer = TfidfVectorizer(
         analyzer="word",
@@ -83,7 +84,7 @@ def create_classifier() -> Pipeline:
                 "classifier",
                 LogisticRegression(
                     max_iter=1000,
-                    random_state=RANDOM_STATE,
+                    random_state=random_state,
                 ),
             ),
         ]
@@ -93,6 +94,8 @@ def create_classifier() -> Pipeline:
 def train_classifier(
     data_path: Path = NEWS_JSONL_PATH,
     model_path: Path = TEXT_CLASSIFIER_MODEL_PATH,
+    test_size: float = TEST_SIZE,
+    random_state: int = RANDOM_STATE,
 ) -> None:
     """Evaluate on an 80/20 stratified holdout, then refit on all data and persist."""
     texts, labels = load_dataset(data_path=data_path)
@@ -108,8 +111,8 @@ def train_classifier(
     X_train, X_test, y_train, y_test = train_test_split(
         texts,
         labels,
-        test_size=TEST_SIZE,
-        random_state=RANDOM_STATE,
+        test_size=test_size,
+        random_state=random_state,
         stratify=labels,
     )
 
@@ -117,7 +120,7 @@ def train_classifier(
     print("Train:", len(X_train))
     print("Test:", len(X_test))
 
-    model = create_classifier()
+    model = create_classifier(random_state=random_state)
     print("Đang huấn luyện Logistic Regression...")
     model.fit(X_train, y_train)
 
@@ -142,6 +145,7 @@ def train_classifier(
     print("\nĐang huấn luyện lại trên toàn bộ dữ liệu...")
     model.fit(texts, labels)
 
+    model_path = Path(model_path)
     model_path.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(model, model_path)
 
@@ -150,8 +154,19 @@ def train_classifier(
     print("Mô hình dùng để dự đoán:", categories)
 
 
-def main() -> None:
-    train_classifier()
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Huấn luyện bộ phân loại chủ đề bài báo (TF-IDF + Logistic Regression).")
+    parser.add_argument("--data", type=Path, default=NEWS_JSONL_PATH, help="Đường dẫn file JSONL bài báo.")
+    parser.add_argument("--output", type=Path, default=TEXT_CLASSIFIER_MODEL_PATH, help="Đường dẫn file .joblib đầu ra.")
+    parser.add_argument("--test-size", type=float, default=TEST_SIZE, help=f"Tỷ lệ tập kiểm thử (mặc định: {TEST_SIZE}).")
+    parser.add_argument("--seed", type=int, default=RANDOM_STATE, help=f"Random seed (mặc định: {RANDOM_STATE}).")
+    args = parser.parse_args(argv)
+    train_classifier(
+        data_path=args.data,
+        model_path=args.output,
+        test_size=args.test_size,
+        random_state=args.seed,
+    )
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import re
+from typing import Optional
 
 from voice.tts_adapter import (
     DEFAULT_VOICE,
@@ -58,7 +59,9 @@ def synthesize_text_chunks(
     text: str,
     voice: str = DEFAULT_VOICE,
     rate: str = "+0%",
+    volume: str = "+0%",
     max_chars: int = MAX_CHUNK_CHARS,
+    fallback_voice: Optional[str] = FALLBACK_VOICE,
 ) -> list[bytes]:
     """Return WAV segments synthesized locally in memory via Piper TTS."""
     cleaned = clean_text_for_speech(text)
@@ -70,7 +73,9 @@ def synthesize_text_chunks(
         synthesize_text(
             cleaned,
             voice=voice,
+            fallback_voice=fallback_voice,
             rate=rate,
+            volume=volume,
             max_chunk_chars=max_chars,
             segment_callback=lambda audio_bytes, _meta: segments.append(audio_bytes),
         )
@@ -85,6 +90,8 @@ async def text_to_speech(
     voice: str = DEFAULT_VOICE,
     rate: str = "+0%",
     volume: str = "+0%",
+    max_chars: int = MAX_CHUNK_CHARS,
+    fallback_voice: Optional[str] = FALLBACK_VOICE,
 ) -> bytes:
     """Synthesize text to combined in-memory WAV bytes using local Piper TTS."""
     if not isinstance(text, str) or not text.strip():
@@ -93,8 +100,10 @@ async def text_to_speech(
     result = await synthesize_text(
         clean_text_for_speech(text) or text.strip(),
         voice=voice,
+        fallback_voice=fallback_voice,
         rate=rate,
         volume=volume,
+        max_chunk_chars=max_chars,
     )
     if not result.audio_bytes:
         raise TextToSpeechError("Piper TTS không tạo được dữ liệu âm thanh WAV.")

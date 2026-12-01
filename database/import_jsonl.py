@@ -10,7 +10,7 @@ from typing import Any
 
 from sqlalchemy import func, select
 
-from config import NEWS_DB_PATH, NEWS_JSONL_PATH
+from config import NEWS_DB_PATH, NEWS_JSONL_PATH, PHOBERT_TOPIC_MODEL_DIR, TEXT_CLASSIFIER_MODEL_PATH
 from crawler.config import TIMEZONE
 from crawler.extractor import parse_published_at
 from database.db import Article, SessionLocal, init_db, rebuild_fts_index
@@ -58,6 +58,9 @@ def _save_batch(db, records: list[dict[str, Any]]) -> tuple[int, int, int]:
         changed = False
         if (not existing.body or not existing.body.strip()) and record["body"]:
             existing.body = record["body"]
+            changed = True
+        if (not existing.category or not existing.category.strip()) and record["category"]:
+            existing.category = record["category"]
             changed = True
         if existing.published_at is None and record["published_at"] is not None:
             existing.published_at = record["published_at"]
@@ -132,16 +135,42 @@ def import_jsonl(
                     continue
                 seen_ids.add(article_id)
 
+                title = _to_text(item.get("title"))
+                sapo = _to_text(item.get("sapo"))
+                body = _to_text(item.get("body"))
+                category = _to_text(item.get("category"))
+                if not category and (title or sapo or body):
+                    backend = None
+                    if TEXT_CLASSIFIER_MODEL_PATH.exists():
+                        backend = "tfidf"
+                    elif (PHOBERT_TOPIC_MODEL_DIR / "config.json").exists():
+                        backend = "auto"
+                    if backend is not None:
+                        try:
+                            from nlp.text_classifier import predict_category
+
+                            category = str(
+                                predict_category(
+                                    title=title,
+                                    sapo=sapo,
+                                    body=body,
+                                    backend=backend,
+                                ).get("category")
+                                or ""
+                            )
+                        except Exception:
+                            category = ""
+
                 batch.append(
                     {
                         "id": article_id,
                         "source": _to_text(item.get("source")),
-                        "category": _to_text(item.get("category")),
+                        "category": category,
                         "split": _to_text(item.get("split")),
-                        "title": _to_text(item.get("title")),
+                        "title": title,
                         "url": _to_text(item.get("url")),
-                        "body": _to_text(item.get("body")),
-                        "sapo": _to_text(item.get("sapo")),
+                        "body": body,
+                        "sapo": sapo,
                         "published_at": _parse_datetime(item.get("published_at")),
                     }
                 )

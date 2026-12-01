@@ -8,7 +8,102 @@ from typing import Any, Callable
 
 from sqlalchemy import func, or_, text
 
-from database.db import Article, SessionLocal, ensure_db_initialized
+from database.db import Article, ArticleChunk, SessionLocal, ensure_db_initialized
+from evaluation.datasets import strip_reference_from_document
+
+_UPPER_CHARS = "A-ZĐÂĂÊÔƠƯÁÀẢÃẠẤẦẨẪẬẮẰẲẴẶÉÈẺẼẸẾỀỂỄỆÍÌỈĨỊÓÒỎÕỌỐỒỔỖỘỚỜỞỠỢÚÙỦŨỤỨỪỬỮỰÝỲỶỸỴ"
+_LOWER_CHARS = "a-zđâăêôơưáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ"
+_LOWER_DIAC_CHARS = "đâăêôơưáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ"
+_ANY_DIAC_CHARS = _LOWER_DIAC_CHARS + "ĐÂĂÊÔƠƯÁÀẢÃẠẤẦẨẪẬẮẰẲẴẶÉÈẺẼẸẾỀỂỄỆÍÌỈĨỊÓÒỎÕỌỐỒỔỖỘỚỜỞỠỢÚÙỦŨỤỨỪỬỮỰÝỲỶỸỴ"
+
+_DATELINE_PLACES = {
+    "An Giang", "Bà Rịa - Vũng Tàu", "Bắc Giang", "Bắc Kạn", "Bạc Liêu",
+    "Bắc Ninh", "Bến Tre", "Bình Định", "Bình Dương", "Bình Phước",
+    "Bình Thuận", "Cà Mau", "Cần Thơ", "Cao Bằng", "Đà Nẵng", "Đắk Lắk",
+    "Đắk Nông", "Điện Biên", "Đồng Nai", "Đồng Tháp", "Gia Lai",
+    "Hà Giang", "Hà Nam", "Hà Nội", "Hà Tĩnh", "Hải Dương", "Hải Phòng",
+    "Hậu Giang", "Hòa Bình", "Hưng Yên", "Khánh Hòa", "Kiên Giang",
+    "Kon Tum", "Lai Châu", "Lâm Đồng", "Lạng Sơn", "Lào Cai", "Long An",
+    "Nam Định", "Nghệ An", "Ninh Bình", "Ninh Thuận", "Phú Thọ", "Phú Yên",
+    "Quảng Bình", "Quảng Nam", "Quảng Ngãi", "Quảng Ninh", "Quảng Trị",
+    "Sóc Trăng", "Sơn La", "Tây Ninh", "Thái Bình", "Thái Nguyên",
+    "Thanh Hóa", "Thừa Thiên Huế", "TP Huế", "Huế", "Tiền Giang",
+    "Trà Vinh", "Tuyên Quang", "Vĩnh Long", "Vĩnh Phúc", "Yên Bái",
+    "Nga", "Anh", "Pháp", "Đức", "Mỹ", "Nhật", "Nhật Bản", "Hàn Quốc",
+    "Trung Quốc", "Singapore", "Australia", "Brazil", "Canada", "California",
+    "Ba Lan", "Czech", "Hong Kong", "Hungary", "Indonesia", "Ireland",
+    "Italy", "Kazakhstan", "London", "Malaysia", "Milan", "Arab Saudi",
+    "Tokyo", "Seoul", "Paris", "Berlin", "Moscow", "Washington", "New York",
+    "Bangkok", "Taipei", "Manila", "Jakarta", "Thái Lan", "Ấn Độ",
+}
+
+_GLUED_VIET_WORD_RE = re.compile(
+    rf"\b([{_UPPER_CHARS}]?[{_LOWER_CHARS}]*[{_LOWER_DIAC_CHARS}][{_LOWER_CHARS}]*)"
+    rf"([{_UPPER_CHARS}](?:[{_UPPER_CHARS}{_LOWER_CHARS}-]*))"
+)
+_GLUED_DATELINE_RE = re.compile(
+    rf"^((?:[{_UPPER_CHARS}][{_LOWER_CHARS}.]*\s+){{0,3}}[{_UPPER_CHARS}][{_LOWER_CHARS}]+)"
+    rf"([{_UPPER_CHARS}][{_LOWER_CHARS}]+(?:\s|$))"
+)
+
+
+def _fix_glued_datelines(text: str) -> str:
+    """Insert missing spaces between glued Vietnamese datelines/words and uppercase starters."""
+    raw = str(text or "")
+    if not raw:
+        return ""
+
+    def _split_viet_word(match: re.Match[str]) -> str:
+        left, right = match.group(1), match.group(2)
+        if left == "Tịk" and right.startswith("Tok"):
+            return match.group(0)
+        return f"{left} {right}"
+
+    paragraphs: list[str] = []
+    for paragraph in re.split(r"\n\s*\n", raw):
+        match = _GLUED_DATELINE_RE.match(paragraph)
+        if match:
+            left, right = match.group(1), match.group(2)
+            last_left_word = left.rsplit(None, 1)[-1]
+            if (
+                left in _DATELINE_PLACES
+                or any(ch in _LOWER_DIAC_CHARS for ch in last_left_word)
+                or any(ch in _ANY_DIAC_CHARS for ch in right)
+            ):
+                paragraph = f"{left} {right}{paragraph[match.end():]}"
+        paragraph = _GLUED_VIET_WORD_RE.sub(_split_viet_word, paragraph)
+        paragraphs.append(paragraph)
+    return "\n\n".join(paragraphs)
+
+
+def _clean_body_text(body: str, sapo: str) -> str:
+    """Clean glued datelines, leading sapo duplication, and repeated paragraphs in body text."""
+    raw_body = (body or "").strip()
+    if not raw_body:
+        return ""
+
+    cleaned = _fix_glued_datelines(raw_body)
+    cleaned_sapo = _fix_glued_datelines((sapo or "").strip())
+    if cleaned_sapo:
+        stripped, removed = strip_reference_from_document(cleaned, cleaned_sapo)
+        if removed and stripped.strip():
+            cleaned = stripped
+
+    paragraphs: list[str] = []
+    seen_long: set[str] = set()
+    prev: str | None = None
+    for raw_paragraph in re.split(r"\n\s*\n", cleaned):
+        paragraph = raw_paragraph.strip()
+        if not paragraph or paragraph == prev:
+            continue
+        if len(paragraph.split()) >= 6:
+            if paragraph in seen_long:
+                continue
+            seen_long.add(paragraph)
+        paragraphs.append(paragraph)
+        prev = paragraph
+
+    return "\n\n".join(paragraphs)
 
 
 def _format_published_fields(published_at: Any) -> tuple[str, str]:
@@ -35,10 +130,11 @@ def _article_to_dict(
     published_display, published_iso = _format_published_fields(
         getattr(article, "published_at", None)
     )
+    sapo_text = _fix_glued_datelines(getattr(article, "sapo", None) or "")
     record: dict[str, Any] = {
         "article_id": getattr(article, "id", None),
         "title": getattr(article, "title", None) or "Không có tiêu đề",
-        "sapo": getattr(article, "sapo", None) or "",
+        "sapo": sapo_text,
         "source": getattr(article, "source", None) or "Không rõ nguồn",
         "category": getattr(article, "category", None) or "",
         "url": getattr(article, "url", None) or "",
@@ -47,7 +143,10 @@ def _article_to_dict(
         "similarity": similarity,
     }
     if include_body:
-        record["body"] = getattr(article, "body", None) or ""
+        record["body"] = _clean_body_text(
+            getattr(article, "body", None) or "",
+            sapo_text,
+        )
     return record
 
 
@@ -232,10 +331,11 @@ def search_fts_articles(
                 raw_bm25 = float(row["rank_score"] or 0.0)
                 # Normalize negative BM25 magnitude gently into [base_score - 0.05, base_score + 0.08].
                 boost = min(0.08, max(0.0, (-raw_bm25) / 100.0))
+                sapo_text = _fix_glued_datelines(row["sapo"] or "")
                 record: dict[str, Any] = {
                     "article_id": article_id,
                     "title": row["title"] or "Không có tiêu đề",
-                    "sapo": row["sapo"] or "",
+                    "sapo": sapo_text,
                     "source": row["source"] or "Không rõ nguồn",
                     "category": row["category"] or "",
                     "url": row["url"] or "",
@@ -245,7 +345,7 @@ def search_fts_articles(
                     "fts_tier": tier_index,
                 }
                 if include_body:
-                    record["body"] = row["body"] or ""
+                    record["body"] = _clean_body_text(row["body"] or "", sapo_text)
                 collected.append(record)
                 if len(collected) >= limit:
                     break
@@ -362,7 +462,7 @@ def search_latest_topic_articles(
                         {
                             "article_id": row["id"],
                             "title": row["title"] or "Không có tiêu đề",
-                            "sapo": row["sapo"] or "",
+                            "sapo": _fix_glued_datelines(row["sapo"] or ""),
                             "source": row["source"] or "Không rõ nguồn",
                             "category": row["category"] or "",
                             "url": row["url"] or "",
@@ -461,5 +561,77 @@ def get_article_count() -> int:
     db = SessionLocal()
     try:
         return db.query(Article).count()
+    finally:
+        db.close()
+
+
+def get_chunk_count() -> int:
+    """Return total number of article chunks stored in SQLite."""
+    ensure_db_initialized()
+    db = SessionLocal()
+    try:
+        return int(db.query(func.count()).select_from(ArticleChunk).scalar() or 0)
+    finally:
+        db.close()
+
+
+def get_chunks_by_vector_ids(vector_ids: list[int]) -> dict[int, dict[str, Any]]:
+    """Fetch chunk rows joined with article metadata keyed by FAISS vector_id."""
+    clean_ids: list[int] = []
+    seen: set[int] = set()
+    for vid in vector_ids:
+        try:
+            ival = int(vid)
+        except (TypeError, ValueError):
+            continue
+        if ival < 0 or ival in seen:
+            continue
+        seen.add(ival)
+        clean_ids.append(ival)
+
+    if not clean_ids:
+        return {}
+
+    ensure_db_initialized()
+    db = SessionLocal()
+    try:
+        result: dict[int, dict[str, Any]] = {}
+        for start in range(0, len(clean_ids), 500):
+            batch_ids = clean_ids[start : start + 500]
+            rows = (
+                db.query(ArticleChunk, Article)
+                .outerjoin(Article, Article.id == ArticleChunk.article_id)
+                .filter(ArticleChunk.vector_id.in_(batch_ids))
+                .all()
+            )
+            for chunk, article in rows:
+                published_display, published_iso = _format_published_fields(
+                    getattr(article, "published_at", None) if article is not None else None
+                )
+                sapo_text = _fix_glued_datelines(
+                    (getattr(article, "sapo", None) or "") if article is not None else ""
+                )
+                result[int(chunk.vector_id)] = {
+                    "vector_id": int(chunk.vector_id),
+                    "article_id": chunk.article_id,
+                    "chunk_id": int(chunk.chunk_id),
+                    "title": (getattr(article, "title", None) or "Không có tiêu đề")
+                    if article is not None
+                    else "Không có tiêu đề",
+                    "sapo": sapo_text,
+                    "source": (getattr(article, "source", None) or "Không rõ nguồn")
+                    if article is not None
+                    else "Không rõ nguồn",
+                    "category": (getattr(article, "category", None) or "")
+                    if article is not None
+                    else "",
+                    "url": (getattr(article, "url", None) or "")
+                    if article is not None
+                    else "",
+                    "published_at": published_iso,
+                    "published_at_display": published_display,
+                    "text": chunk.text or "",
+                }
+        return result
     finally:
         db.close()

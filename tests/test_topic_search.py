@@ -139,6 +139,29 @@ class TestTopicSearch(unittest.TestCase):
         self.assertIn("Bài báo thuộc chuyên mục", answer)
         self.assertEqual(sources, self.articles)
 
+    def test_unsupported_topic_with_category_cue_routes_to_hybrid_search(self):
+        edu_article = {
+            "article_id": "edu-1",
+            "title": "Đổi mới giáo dục phổ thông",
+            "source": "vnexpress",
+            "url": "https://vnexpress.net/edu-1.html",
+            "category": "news",
+            "similarity": 0.9,
+        }
+        with patch.object(
+            handler, "predict_intent", return_value="topic_search"
+        ), patch.object(
+            handler, "_search_sources", return_value=[edu_article]
+        ) as mock_hybrid, patch.object(handler, "_search_topic_articles") as mock_cat:
+            answer, sources = handler.handle_intent(
+                "Liệt kê bài báo thuộc chuyên mục giáo dục"
+            )
+
+        mock_cat.assert_not_called()
+        mock_hybrid.assert_called_once()
+        self.assertIn("Đổi mới giáo dục phổ thông", answer)
+        self.assertEqual([s["article_id"] for s in sources], ["edu-1"])
+
 
 class TestLatestTopicSearch(unittest.TestCase):
     def test_extract_terms_for_gold_price_query(self):

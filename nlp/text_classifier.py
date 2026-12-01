@@ -12,11 +12,12 @@ tech):
 from __future__ import annotations
 
 from functools import lru_cache
+import gc
 from typing import Any
 
 import joblib
 
-from config import PHOBERT_TOPIC_MODEL_DIR, TEXT_CLASSIFIER_MODEL_PATH
+from config import CATEGORY_DISPLAY, PHOBERT_TOPIC_MODEL_DIR, TEXT_CLASSIFIER_MODEL_PATH
 
 #: PhoBERT reads at most this many subword tokens; only the beginning of the body fits.
 PHOBERT_MAX_LENGTH = 256
@@ -51,17 +52,55 @@ def phobert_input_text(title: str = "", sapo: str = "", body: str = "") -> str:
     return ViTokenizer.tokenize(" ".join(raw.split()))
 
 
+def _unload_other_models() -> None:
+    """Best-effort release of embedding and summarization models to free memory."""
+    try:
+        from nlp.semantic_search import unload_embedding_model
+
+        unload_embedding_model()
+    except Exception:
+        pass
+    try:
+        from processing.summarizer import unload_summarizer_model
+
+        unload_summarizer_model()
+    except Exception:
+        pass
+
+
+def unload_topic_classifier() -> None:
+    """Clear the cached PhoBERT topic classifier and release GPU memory."""
+    _load_phobert.cache_clear()
+    gc.collect()
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
 @lru_cache(maxsize=1)
 def _load_phobert():
     import torch
     from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    tokenizer = AutoTokenizer.from_pretrained(str(PHOBERT_TOPIC_MODEL_DIR), use_fast=False)
-    model = AutoModelForSequenceClassification.from_pretrained(str(PHOBERT_TOPIC_MODEL_DIR))
-    model.to(device)
-    model.eval()
-    return tokenizer, model, device
+    def _load():
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        tokenizer = AutoTokenizer.from_pretrained(str(PHOBERT_TOPIC_MODEL_DIR), use_fast=False)
+        model = AutoModelForSequenceClassification.from_pretrained(str(PHOBERT_TOPIC_MODEL_DIR))
+        model.to(device)
+        model.eval()
+        return tokenizer, model, device
+
+    try:
+        return _load()
+    except (MemoryError, OSError) as exc:
+        if isinstance(exc, OSError) and getattr(exc, "winerror", None) != 1455:
+            raise
+        _unload_other_models()
+        return _load()
 
 
 def _predict_phobert(title: str, sapo: str, body: str) -> dict[str, Any]:
@@ -78,8 +117,10 @@ def _predict_phobert(title: str, sapo: str, body: str) -> dict[str, Any]:
         probabilities = torch.softmax(model(**encoded).logits[0].float(), dim=-1).cpu().tolist()
     labels = [model.config.id2label[i] for i in range(len(probabilities))]
     best = max(range(len(probabilities)), key=probabilities.__getitem__)
+    label = labels[best]
     return {
-        "category": labels[best],
+        "category": label,
+        "category_display": CATEGORY_DISPLAY.get(label, label),
         "confidence": float(probabilities[best]),
         "probabilities": dict(zip(labels, map(float, probabilities))),
         "model": "phobert",
@@ -114,12 +155,15 @@ def predict_category(
     if backend not in {"auto", "phobert", "tfidf"}:
         raise ValueError(f"Unknown backend: {backend}")
     if backend == "phobert" or (backend == "auto" and (PHOBERT_TOPIC_MODEL_DIR / "config.json").exists()):
-        return _predict_phobert(title, sapo, body)
+        result = _predict_phobert(title, sapo, body)
+        label = str(result.get("category") or "")
+        result.setdefault("category_display", CATEGORY_DISPLAY.get(label, label))
+        return result
 
     model = load_model()
     text = format_article_text(title=title, sapo=sapo, body=body)
 
-    prediction = model.predict([text])[0]
+    prediction = str(model.predict([text])[0])
     probabilities = model.predict_proba([text])[0]
     class_labels = model.named_steps["classifier"].classes_
 
@@ -130,6 +174,7 @@ def predict_category(
 
     return {
         "category": prediction,
+        "category_display": CATEGORY_DISPLAY.get(prediction, prediction),
         "confidence": float(max(probabilities)),
         "probabilities": probability_by_class,
         "model": "tfidf",

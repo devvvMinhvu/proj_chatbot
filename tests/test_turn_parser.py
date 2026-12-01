@@ -82,6 +82,18 @@ class TurnParserTests(unittest.TestCase):
         self.assertNotIn("hãy", parsed.entity_words + parsed.topic_words)
         self.assertFalse(parse_turn("Messi đã giành Quả Bóng Vàng lần thứ 8 chưa?", TODAY).refs_named)
 
+    def test_classification_recommendation_and_non_fixed_category_slots(self):
+        cls_turn = parse_turn("Bài số 2 thuộc chuyên mục gì?", TODAY)
+        self.assertEqual(cls_turn.item_refs, [2])
+        self.assertTrue(cls_turn.is_question)
+
+        rec_turn = parse_turn("Tìm bài tương tự bài số 3", TODAY)
+        self.assertEqual(rec_turn.item_refs, [3])
+
+        edu_turn = parse_turn("Liệt kê bài báo thuộc chuyên mục giáo dục", TODAY)
+        self.assertIsNone(edu_turn.category)
+        self.assertIn("giáo dục", edu_turn.topic_words)
+
 
 class ConversationStateTests(unittest.TestCase):
     def test_new_list_closes_opened_articles_and_keeps_pins(self):
