@@ -1,103 +1,154 @@
-# Trợ Lý Đọc Báo Thông Minh (`proj_chatbot`)
+# Trợ lý đọc báo thông minh
 
-Hệ thống hỏi đáp, tìm kiếm kết hợp (SQLite FTS5 + PhoBERT/FAISS), phân loại và tóm tắt bài báo tiếng Việt từ **VnExpress**, **Tuổi Trẻ** và **Tiền Phong**, hỗ trợ giao diện hợp nhất (văn bản, nhấn để nói và hội thoại giọng nói rảnh tay) trên Streamlit.
+Trợ lý hỏi đáp tin tức tiếng Việt trên Streamlit. Ứng dụng tìm kiếm, tóm tắt, phân loại và trả lời câu hỏi về các bài báo từ **VnExpress**, **Tuổi Trẻ** và **Tiền Phong**, bằng văn bản hoặc giọng nói.
 
-## Cấu trúc thư mục
+- **Tìm kiếm kết hợp:** tìm theo từ khóa (SQLite FTS5) và theo ngữ nghĩa (PhoBERT + FAISS).
+- **Hỏi đáp có nguồn:** câu trả lời do mô hình ngôn ngữ chạy cục bộ qua Ollama sinh ra, dựa trên các đoạn bài báo tìm được.
+- **Tóm tắt bài báo** bằng ViT5, **phân loại chủ đề** và **gợi ý bài nên đọc**.
+- **Ba chế độ tương tác:** gõ văn bản, nhấn để nói, và hội thoại rảnh tay (tự nhận biết khi bạn ngừng nói và đọc câu trả lời).
 
-- `config/`: Đường dẫn tập trung và cấu hình hệ thống (`DATA_DIR`, `NEWS_JSONL_PATH`, `NEWS_DB_PATH`, `VECTOR_DB_DIR`, `PIPER_MODELS_DIR`, đường dẫn các mô hình).
-- `crawler/`: Thu thập và hậu xử lý bài báo tiếng Việt từ VnExpress, Tuổi Trẻ và Tiền Phong (`config.py`, `http_client.py`, `extractor.py`, `sources.py`, `pipeline.py`, `process.py`, `postprocess.py`).
-- `database/`: Mô hình SQLAlchemy + FTS5 (`db.py`), truy vấn bài báo/chuyên mục/tìm kiếm toàn văn (`repository.py`) và nhập JSONL vào SQLite (`import_jsonl.py`).
-- `processing/`: Chia đoạn văn bản (`chunking.py`), tách câu tiếng Việt (`sentences.py`), so khớp từ khóa có phân biệt dấu (`text_matching.py`), tóm tắt bài báo bằng ViT5 cho ứng dụng (`summarizer.py`) và các hệ thống tóm tắt dùng để so sánh (`summarizers/`: Lead-k, TextRank, PhoBERT centroid + MMR, ViT5, mT5).
-- `evaluation/`: Độ đo ROUGE/BLEU tiếng Việt (`metrics.py`), nạp dữ liệu đánh giá (`datasets.py`) và benchmark so sánh mô hình tóm tắt (`summarization_benchmark.py`).
-- `nlp/`:
-  - `semantic_search.py`: Sinh vector embedding PhoBERT (lazy-load).
-  - `vector_store.py`: Xây dựng, nạp và truy vấn FAISS index.
-  - `intent_classifier.py` & `train_intent_classifier.py`: Phân loại ý định người dùng.
-  - `text_classifier.py` & `train_text_classifier.py`: Phân loại chuyên mục bài báo.
-  - `intent_handler.py`: Bộ điều phối ý định hỗ trợ lọc báo/chuyên mục và ngữ cảnh nhiều lượt.
-- `rag/`: Truy xuất kết hợp SQLite FTS5 + FAISS và sinh câu trả lời Qwen2.5 (`pipeline.py`).
-- `voice/`: Nhận dạng giọng nói (`speech_to_text.py`), chuẩn bị văn bản đọc (`reading_text.py`), tổng hợp giọng nói cục bộ Piper TTS không lưu đĩa với LRU cache trong RAM (`text_to_speech.py`, `tts_adapter.py`, `tts_background.py`, `models/piper/`).
-- `app.py`: Ứng dụng Streamlit hợp nhất (Văn bản / Nhấn để nói / Hội thoại rảnh tay, lọc chuyên mục & nguồn báo, hộp thoại đọc & tóm tắt bài báo).
-- `evaluate_all_models.py`: Đánh giá các thành phần (intent, category, retrieval, RAG, summarization).
-- `tests/`: Bộ kiểm thử đơn vị (`test_topic_search.py`, `test_tts_adapter_recovery.py`, `test_hybrid_search.py`, `test_summarization_benchmark.py`).
+## Yêu cầu
 
-## Quy trình dữ liệu & huấn luyện
+- **Python 3.12**
+- **[Ollama](https://ollama.com/download)** để chạy mô hình ngôn ngữ cục bộ
+- **Kết nối Internet** khi tải mô hình lần đầu và khi dùng giọng nói (nhận dạng giọng nói dùng dịch vụ của Google)
+- **GPU NVIDIA** (không bắt buộc): tăng tốc tóm tắt và tìm kiếm ngữ nghĩa; 4 GB VRAM là đủ
 
-1. **Thu thập dữ liệu bài báo (JSONL)**
-   ```bash
-   python -m crawler.process
-   ```
-   Bổ sung toàn văn bị thiếu (và tùy chọn bổ sung `published_at`):
-   ```bash
-   python -m crawler.postprocess
-   python -m crawler.postprocess --fill-dates
-   ```
+## Cài đặt
 
-2. **Nhập dữ liệu vào SQLite & lập chỉ mục FTS5**
-   ```bash
-   python -m database.import_jsonl
-   ```
+### 1. Môi trường Python
 
-3. **Xây dựng Vector Database (FAISS + PhoBERT) và thống kê từ khóa**
-   ```bash
-   python -m nlp.vector_store
-   python -m nlp.keyword_stats
-   ```
-   `nlp.keyword_stats` tách từ toàn bộ bài báo (pyvi, khoảng 3–4 phút) để học hư từ và
-   từ lệnh dùng khi đọc câu hỏi; kết quả lưu ở `data/keyword_stats.json.gz`. Nếu bỏ qua
-   bước này, ứng dụng sẽ tự tạo ở câu hỏi đầu tiên.
+```bash
+python -m venv .venv
+# Windows
+.venv\Scripts\activate
+# macOS / Linux
+source .venv/bin/activate
 
-4. **Huấn luyện các bộ phân loại**
-   ```bash
-   python -m nlp.train_intent_classifier
-   python -m nlp.train_text_classifier
-   python -m nlp.train_phobert_classifier
-   ```
-   `nlp.train_phobert_classifier` tinh chỉnh PhoBERT để phân loại chủ đề bài báo, dùng cùng
-   tập kiểm thử với mô hình TF-IDF (chia 80/20, `random_state=42`) và báo cáo Accuracy,
-   Macro-F1, F1 từng chủ đề, ma trận nhầm lẫn và kiểm định McNemar giữa hai mô hình
-   (`reports/topic_classifier/<lần chạy>/summary.md`). Mô hình lưu ở
-   `models/phobert_topic_classifier/`; khi có mô hình này, `predict_category` dùng PhoBERT,
-   nếu không thì dùng TF-IDF. Mặc định đã tính cho GPU 4 GB (đóng băng bảng embedding,
-   gradient checkpointing); GPU lớn hơn có thể dùng `--no-freeze-embeddings --batch-size 16`.
+pip install -r requirements.txt
+```
 
-5. **Kiểm thử & Đánh giá**
-   ```bash
-   python -m unittest discover -s tests -v
-   python evaluate_all_models.py
-   ```
+Muốn dùng GPU, cài PyTorch bản CUDA **trước** rồi mới cài `requirements.txt`:
 
-6. **So sánh các mô hình tóm tắt (TextRank, BERT, T5, ViT5)**
-   ```bash
-   python -m evaluation.summarization_benchmark --limit 200 --length-budget 40
-   ```
-   - Hệ thống (`--systems`): `lead` (Lead-k), `textrank`, `phobert` (PhoBERT centroid + MMR),
-     `vit5_app` (đúng pipeline ViT5 của ứng dụng: chia đoạn 400 từ, tóm tắt 2 đoạn đầu rồi ghép;
-     cấu hình đọc trực tiếp từ `processing/summarizer.py`),
-     `vit5` (ViT5 một lượt, 1024 token đầu), `mt5_xlsum` (mT5 XL-Sum, cần tải trước từ
-     Hugging Face) hoặc `seq2seq:<đường dẫn/ID mô hình>` cho mô hình khác (ví dụ BARTpho).
-   - Dữ liệu mặc định là `data/news.jsonl`, dùng sapo làm bản tóm tắt tham chiếu. Thân bài
-     báo thu thập được lặp lại sapo ở đoạn đầu (~99,9% bài), nên đoạn này **được loại khỏi
-     đầu vào** trước khi tóm tắt; nếu không, điểm ROUGE bị thổi phồng (`--keep-leak` chỉ dùng
-     để minh họa hiệu ứng này).
-   - Bộ dữ liệu chuẩn (ví dụ tập test VietNews/VNDS) cần chuyển sang JSONL, mỗi dòng có
-     `document` và `summary`, rồi chạy với `--dataset jsonl --input <file>`; dấu `_` của văn
-     bản đã tách từ được tự động đổi thành khoảng trắng.
-   - ROUGE/BLEU tính ở mức âm tiết bằng tokenizer Unicode riêng (gói `rouge_score` mặc định
-     xóa mọi ký tự không phải ASCII nên không dùng được cho tiếng Việt). `--length-budget N`
-     chấm thêm bản cắt còn N từ đầu để so sánh công bằng giữa các hệ thống có độ dài khác nhau.
-   - Kết quả nằm trong `reports/summarization_benchmark/<run>/`: `summary.md` (bảng kèm
-     khoảng tin cậy 95% bootstrap), `summary.csv`, `results.json`, `predictions.jsonl`.
-   - `summary.md` có thêm bảng **kiểm định ý nghĩa thống kê** (paired bootstrap, Koehn 2004):
-     chênh lệch ROUGE của từng hệ thống so với baseline (`--baseline`, mặc định Lead-k), khoảng
-     tin cậy 95% và p-value hai phía; `*` là p < 0,05 (chưa hiệu chỉnh so sánh bội).
-   - Ghép kết quả từ nhiều lần chạy trên **cùng tập bài** (cùng dữ liệu, `--seed`, `--limit`):
-     ```bash
-     python -m evaluation.significance <run1>/predictions.jsonl <run2>/predictions.jsonl --baseline lead3 --output so_sanh.md
-     ```
+```bash
+pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/cu118
+pip install -r requirements.txt
+```
+
+### 2. Tải mô hình
+
+Ứng dụng đọc PhoBERT và ViT5 từ thư mục `models/` và không tự tải hai mô hình này. Tải một lần bằng lệnh sau (khoảng 1,4 GB):
+
+```bash
+python -c "from transformers import AutoTokenizer, AutoModel, AutoModelForSeq2SeqLM; m='vinai/phobert-base'; AutoTokenizer.from_pretrained(m).save_pretrained('models/phobert'); AutoModel.from_pretrained(m).save_pretrained('models/phobert'); m='VietAI/vit5-base-vietnews-summarization'; AutoTokenizer.from_pretrained(m).save_pretrained('models/vit5_summarization'); AutoModelForSeq2SeqLM.from_pretrained(m).save_pretrained('models/vit5_summarization')"
+```
+
+| Mô hình | Dùng để | Thư mục |
+|---|---|---|
+| [`vinai/phobert-base`](https://huggingface.co/vinai/phobert-base) | Vector ngữ nghĩa cho tìm kiếm | `models/phobert/` |
+| [`VietAI/vit5-base-vietnews-summarization`](https://huggingface.co/VietAI/vit5-base-vietnews-summarization) | Tóm tắt bài báo | `models/vit5_summarization/` |
+| Giọng đọc Piper tiếng Việt | Đọc câu trả lời | `models/piper/`, **tự tải** lần đầu đọc |
+
+Tải mô hình ngôn ngữ cho Ollama:
+
+```bash
+ollama pull sailor2:1b
+```
+
+Muốn dùng mô hình khác, tải nó bằng `ollama pull` rồi đặt biến môi trường `LLM_MODEL` (xem [Cấu hình](#cấu-hình)).
+
+### 3. Chuẩn bị dữ liệu
+
+Chạy lần lượt từ thư mục gốc của dự án. Bước thu thập mất nhiều thời gian nhất.
+
+```bash
+# Thu thập bài báo vào data/news.jsonl, rồi bổ sung toàn văn còn thiếu
+python -m crawler.process
+python -m crawler.postprocess
+
+# Nhập vào SQLite (data/news.db) và lập chỉ mục tìm kiếm toàn văn
+python -m database.import_jsonl
+
+# Tạo chỉ mục vector FAISS (data/vector_db/)
+python -m nlp.vector_store
+
+# Thống kê từ khóa dùng khi đọc câu hỏi (không bắt buộc; nếu bỏ qua,
+# ứng dụng tự tạo ở câu hỏi đầu tiên, mất khoảng 3–4 phút)
+python -m nlp.keyword_stats
+```
+
+### 4. Huấn luyện bộ phân loại chủ đề
+
+Bộ phân loại ý định đã có sẵn trong `data/intent_classifier.joblib`. Bộ phân loại chủ đề bài báo cần huấn luyện từ dữ liệu vừa thu thập:
+
+```bash
+# Bắt buộc: TF-IDF + Logistic Regression, chạy nhanh
+python -m nlp.train_text_classifier
+
+# Không bắt buộc: PhoBERT tinh chỉnh, chính xác hơn, nên có GPU.
+# Khi có mô hình này, ứng dụng dùng nó thay cho TF-IDF.
+python -m nlp.train_phobert_classifier
+```
+
+Nếu sửa `data/intent_dataset.csv`, huấn luyện lại bộ phân loại ý định bằng `python -m nlp.train_intent_classifier`.
 
 ## Chạy ứng dụng
+
+Đảm bảo Ollama đang chạy, rồi:
 
 ```bash
 streamlit run app.py
 ```
+
+Mở `http://localhost:8501` và chọn chế độ ở thanh bên:
+
+- **Văn bản:** gõ câu hỏi, tên nhân vật, chủ đề, hoặc lệnh như "tóm tắt bài số 1".
+- **Nhấn để nói:** ghi âm một câu hỏi rồi gửi.
+- **Hội thoại rảnh tay:** bật **Micro** rồi nói tự nhiên; câu trả lời được đọc to. Trình duyệt sẽ hỏi quyền dùng micro.
+
+## Cấu hình
+
+Các tùy chọn đặt qua biến môi trường. Tất cả đều có giá trị mặc định nên không bắt buộc.
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `LLM_MODEL` | `sailor2:1b` | Mô hình Ollama dùng để trả lời |
+| `TTS_VOICE` | `vi_VN-csa-voice-piper-v3-medium` | Giọng đọc Piper |
+| `TTS_HF_REPO` | `CakeByVPBank/piper-pgl-v4-vi_VN-version39_epoch39` | Kho Hugging Face chứa giọng đọc |
+| `TTS_SPEAKER_ID` | `1` | Người đọc trong mô hình giọng |
+| `VOICE_SERVER_USE_STUN` | `0` | Đặt `1` khi máy chủ chạy ở máy khác với trình duyệt (sau NAT) |
+| `VOICE_END_SILENCE_SECONDS` | `1.6` | Khoảng lặng (giây) để coi là đã nói xong |
+| `VOICE_VAD_RMS_THRESHOLD` | `450` | Ngưỡng âm lượng để bắt đầu nhận giọng nói |
+
+Giao diện (màu, phông chữ, chế độ sáng/tối) cấu hình trong `.streamlit/config.toml`.
+
+## Kiểm thử và đánh giá
+
+```bash
+# Kiểm thử đơn vị
+python -m unittest discover -s tests
+
+# Đánh giá các thành phần: ý định, chủ đề, truy xuất, hỏi đáp, tóm tắt
+python evaluate_all_models.py
+
+# So sánh các mô hình tóm tắt (Lead-k, TextRank, PhoBERT, ViT5, mT5)
+python -m evaluation.summarization_benchmark --limit 200
+```
+
+Kết quả đánh giá lưu trong `reports/`. Thêm `--help` sau mỗi lệnh để xem các tùy chọn.
+
+## Cấu trúc thư mục
+
+| Thư mục | Nội dung |
+|---|---|
+| `app.py` | Ứng dụng Streamlit |
+| `config/` | Đường dẫn và cấu hình chung |
+| `crawler/` | Thu thập bài báo |
+| `database/` | Cơ sở dữ liệu SQLite và tìm kiếm toàn văn |
+| `nlp/` | Tìm kiếm ngữ nghĩa, phân loại ý định và chủ đề, xử lý hội thoại, gợi ý bài báo |
+| `rag/` | Truy xuất và sinh câu trả lời |
+| `processing/` | Chia đoạn, tách câu, tóm tắt |
+| `voice/` | Nhận dạng giọng nói, phát hiện lời nói, đọc câu trả lời |
+| `evaluation/` | Độ đo và benchmark tóm tắt |
+| `tests/` | Kiểm thử đơn vị |
+| `data/`, `models/`, `reports/` | Dữ liệu, mô hình và kết quả tạo ra khi chạy (không nằm trong git, trừ bộ phân loại ý định) |
