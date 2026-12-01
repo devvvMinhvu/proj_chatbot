@@ -1,14 +1,40 @@
 text,intent
 xin chào,greeting
 chào bạn,greeting
-hello,greeting
 chào chatbot,greeting
 chào buổi sáng,greeting
 bạn ơi,greeting
 xin chào trợ lý đọc báo,greeting
 chào nhé,greeting
-hi bạn,greeting
 rất vui được gặp bạn,greeting
+Xin chào mọi người,greeting
+Chào mừng bạn,greeting
+Chào trợ lý nhé,greeting
+Chào buổi tối,greeting
+Chào buổi chiều,greeting
+Chào buổi trưa,greeting
+chào bạn nhé,greeting
+chào ngày mới,greeting
+alo bạn ơi,greeting
+xin chào bạn,greeting
+chào buổi sáng tốt lành,greeting
+rất hân hạnh được trò chuyện với bạn,greeting
+chào trợ lý buổi chiều,greeting
+chúc một ngày tốt lành,greeting
+xin chào buổi tối,greeting
+chào trợ lý thông minh,greeting
+chào hỏi bạn một chút nhé,greeting
+này trợ lý ơi,greeting
+chào bạn trợ lý,greeting
+chúc buổi sáng vui vẻ,greeting
+xin chào quý trợ lý,greeting
+bắt đầu ngày mới nào,greeting
+chào mừng trợ lý đọc báo,greeting
+chào nha bạn ơi,greeting
+xin chào nhé,greeting
+chào buổi sáng trợ lý,greeting
+chào cậu nhé,greeting
+hello bạn ơi,greeting
 bạn là ai,introduction
 giới thiệu bản thân,introduction
 giới thiệu chatbot,introduction
@@ -19,6 +45,32 @@ trợ lý này giúp được gì,introduction
 hệ thống sử dụng công nghệ nào,introduction
 mục đích của trợ lý đọc báo,introduction
 tôi muốn tìm hiểu về chatbot,introduction
+Trợ lý đọc báo này là gì?,introduction
+Nhiệm vụ chính của bạn là gì?,introduction
+Hệ thống này hỗ trợ những việc nào?,introduction
+Tôi muốn biết cách bạn hỗ trợ người đọc,introduction
+Bạn hỗ trợ đọc báo ra sao?,introduction
+Bạn có những tính năng nào?,introduction
+Trợ lý đọc báo có thể làm những gì?,introduction
+Hãy giới thiệu về các chức năng của bạn,introduction
+Bạn lấy tin tức từ những nguồn báo nào?,introduction
+Cách sử dụng trợ lý này như thế nào?,introduction
+Bạn giúp ích gì cho việc đọc tin tức?,introduction
+Tính năng nổi bật của bạn là gì?,introduction
+Kể tên các việc bạn làm được cho tôi xem,introduction
+Trợ lý thông minh này hoạt động ra sao?,introduction
+Bạn có thể hỗ trợ những tác vụ nào?,introduction
+Hãy mô tả ngắn gọn về bản thân bạn,introduction
+Bạn đọc được tin từ báo nào?,introduction
+Giới thiệu sơ lược về trợ lý đọc báo,introduction
+Tôi có thể nhờ bạn làm những gì?,introduction
+Bạn có hỗ trợ tóm tắt và hỏi đáp không?,introduction
+Trợ lý này được thiết kế để làm gì?,introduction
+Cho tôi biết khả năng của bạn,introduction
+Giới thiệu các chức năng chính của hệ thống,introduction
+Bạn có những công cụ gì để đọc báo?,introduction
+Trợ lý hỗ trợ những đầu báo nào?,introduction
+Cho tôi biết bạn làm được những việc gì,introduction
 tin mới nhất,latest_news
 tin tức hôm nay,latest_news
 các bài báo mới nhất,latest_news
@@ -29,99 +81,32 @@ cập nhật tin mới nhất,latest_news
 liệt kê bài báo mới nhất,latest_news
 có tin gì mới không,latest_news
 tin tức gần đây,latest_news
-tóm tắt bài báo,summarization
-tóm tắt nội dung,summarization
-ý chính bài báo,summarization
-nội dung chính của bài viết,summarization
-tóm lược bài báo,summarization
-rút gọn nội dung bài viết,summarization
-bản tóm tắt ngắn,summarization
-tóm tắt bài này giúp tôi,summarization
-hãy nêu những ý chính,summarization
-tổng hợp nội dung bài báo,summarization
-toàn văn bài báo,article_detail
-nội dung đầy đủ bài viết,article_detail
-xem chi tiết bài báo,article_detail
-mở bài báo gốc,article_detail
-đọc toàn bộ bài báo,article_detail
-hiển thị nội dung bài viết,article_detail
-cho xem nội dung đầy đủ,article_detail
-xem bài báo đã tìm thấy,article_detail
-mở toàn văn bài viết,article_detail
-thông tin chi tiết của bài báo,article_detail
-tìm bài báo về AI,semantic_search
-tìm kiếm tin tức về kinh tế,semantic_search
-tìm các bài viết về giáo dục,semantic_search
-tra cứu bài báo về môi trường,semantic_search
-tìm tin về bóng đá,semantic_search
-bài báo liên quan đến trí tuệ nhân tạo,semantic_search
-tìm thông tin báo chí về du lịch,semantic_search
-các bài viết về biến đổi khí hậu,semantic_search
-tìm bài báo theo chủ đề y tế,topic_search
-có bài báo nào về công nghệ không,semantic_search
-dự án ở Sơn La xây bao nhiêu công trình,question_answering
-ai cung cấp thông tin trong bài báo,question_answering
-sự kiện xảy ra khi nào,question_answering
-dự án triển khai ở đâu,question_answering
-nguyên nhân của sự việc là gì,question_answering
-hoạt động nào được thực hiện,question_answering
-kết quả của dự án là gì,question_answering
-tổng kinh phí của dự án bao nhiêu,question_answering
-ai tham gia hoạt động này,question_answering
-bài báo cho biết điều gì về sự kiện,question_answering
-tôi muốn đọc bài báo gốc,article_detail
-cho tôi đọc toàn bộ bài viết,article_detail
-hiển thị toàn bộ nội dung bài báo,article_detail
-tôi muốn xem bài báo đầy đủ,article_detail
-đọc nội dung gốc của bài báo,article_detail
-Xin chào mọi người,greeting
-Chào mừng bạn,greeting
-Chào trợ lý nhé,greeting
-Chào buổi tối,greeting
-Chào buổi chiều,greeting
-Chào buổi trưa,greeting
-Trợ lý đọc báo này là gì?,introduction
-Nhiệm vụ chính của bạn là gì?,introduction
-Hệ thống này hỗ trợ những việc nào?,introduction
-Tôi muốn biết cách bạn hỗ trợ người đọc,introduction
-Bạn hỗ trợ đọc báo ra sao?,introduction
 Liệt kê các tin mới đăng gần đây,latest_news
 Bài báo nào vừa được đăng?,latest_news
 Xem danh sách tin được cập nhật,latest_news
 Tin nào mới đăng hôm nay?,latest_news
 Các bài viết mới được xuất bản là gì?,latest_news
-"Theo bài báo, nguyên nhân là gì?",question_answering
-Bài viết nêu ai chịu trách nhiệm?,question_answering
-Sự việc diễn ra ở địa điểm nào?,question_answering
-"Theo thông tin trong bài, điều gì đã xảy ra?",question_answering
-Bài báo đưa ra con số nào?,question_answering
-Tra cứu tin về chính sách năng lượng,semantic_search
-Cho tôi những bài viết về an ninh mạng,semantic_search
-Có nội dung nào về thị trường lao động?,semantic_search
-Tìm các bài báo về nghiên cứu khoa học,semantic_search
-Tìm tin tức liên quan đến nông nghiệp,semantic_search
-Tóm gọn bài báo trong vài câu,summarization
-Hãy viết bản tóm tắt cho nội dung này,summarization
-Khái quát nội dung của bài viết,summarization
-Tóm tắt ngắn các thông tin quan trọng,summarization
-Bài báo này có những điểm nổi bật nào?,summarization
-Liệt kê bài báo thuộc chuyên mục kinh tế,topic_search
-Hiển thị bài viết trong danh mục thể thao,topic_search
-Cho tôi danh sách tin ở chuyên mục công nghệ,topic_search
-Lọc bài báo theo danh mục giáo dục,topic_search
-Mở chuyên mục du lịch và xem các bài viết,topic_search
-Có bài báo nào thuộc lĩnh vực y tế,topic_search
-Chỉ lấy tin trong mục giải trí,topic_search
-Truy vấn bài báo theo chuyên mục môi trường,topic_search
-Xem tất cả bài viết của chuyên mục chính trị,topic_search
-Cho xem các bài thuộc danh mục thời sự,topic_search
-Tìm các bài báo nằm trong chuyên mục pháp luật,topic_search
-Xem danh sách bài thuộc chuyên mục văn hóa,topic_search
-Hiển thị các bài thuộc lĩnh vực xã hội,topic_search
-Cho tôi xem những tin trong danh mục thế giới,topic_search
-Lọc danh sách bài viết theo chuyên mục kinh tế,topic_search
-Tìm bài viết phân tích nguyên nhân giá vàng tăng,semantic_search
-Tìm các bài báo về biện pháp giảm thiểu ô nhiễm nhựa đại dương,semantic_search
+Cho tôi xem các tin nổi bật mới cập nhật,latest_news
+Tổng hợp tin tức mới nhất,latest_news
+Danh sách những tin mới trong ngày,latest_news
+Có sự kiện nào mới được đăng không,latest_news
+Mở mục tin mới cập nhật,latest_news
+Đọc các tin vừa xuất bản,latest_news
+Tin tức được cập nhật gần đây,latest_news
+Xem những bài mới được đăng hôm nay,latest_news
+Tin mới nhất trừ báo Tuổi Trẻ,latest_news
+Cho tôi tin mới nhất trên tất cả các báo,latest_news
+Tin mới hôm nay nhưng không lấy bài của VnExpress,latest_news
+Cho tôi 5 tin tức mới nhất,latest_news
+Hiển thị 10 bài báo vừa xuất bản,latest_news
+Hôm nay có tin nóng nào mới đăng không?,latest_news
+Điểm qua các tin tức mới nhất trong tuần,latest_news
+Lấy danh sách các bài báo mới đăng trên VnExpress,latest_news
+Xem tin mới nhất không bao gồm Tiền Phong,latest_news
+Cập nhật những bài báo vừa mới lên trang,latest_news
+Cho xem bảng tin mới nhất hôm nay,latest_news
+Xem 10 tin mới nhất trên báo chí hôm nay,latest_news
+Có tin tức nào mới cập nhật sáng nay không?,latest_news
 Tìm bài báo về giá vàng mới nhất,latest_topic_search
 Tìm bài báo về Quốc hội mới nhất,latest_topic_search
 Cho tôi xem tin mới nhất về giá xăng,latest_topic_search
@@ -138,10 +123,79 @@ Những bài báo mới nhất về chính phủ,latest_topic_search
 Bài viết gần đây nhất về giá vàng trong nước,latest_topic_search
 Tìm tin tức về xuất khẩu mới nhất,latest_topic_search
 Hiển thị các bài báo mới nhất nhắc đến Quốc hội,latest_topic_search
-Find the latest articles about gold prices,latest_topic_search
-Show me recent news about the National Assembly,latest_topic_search
 Tìm bài mới nhất về công nghệ bán dẫn,latest_topic_search
 Bài báo mới nhất về tình hình kinh tế Việt Nam,latest_topic_search
+Cập nhật tin mới nhất về đội tuyển Việt Nam,latest_topic_search
+Tin mới gần đây về thị trường ô tô điện,latest_topic_search
+Cho tôi xem tin mới nhất liên quan đến y tế,latest_topic_search
+Bài viết vừa đăng về chính sách thuế mới,latest_topic_search
+Những tin mới cập nhật về du lịch hè,latest_topic_search
+Tìm bài báo hôm nay viết về bão lũ,latest_topic_search
+Tin mới nhất về giải ngoại hạng Anh,latest_topic_search
+Cập nhật gần đây về tuyển sinh đại học,latest_topic_search
+Có bài mới đăng nào về tỷ giá đô la không?,latest_topic_search
+Tin tức vừa cập nhật về an toàn giao thông,latest_topic_search
+Xem các bài mới nhất về đầu tư công,latest_topic_search
+Tìm tin mới đăng về trí tuệ nhân tạo tạo sinh,latest_topic_search
+Bài báo mới nhất đề cập đến chuyển đổi số,latest_topic_search
+Cập nhật tin gần đây về giá điện,latest_topic_search
+Tìm các tin mới về xuất khẩu nông sản,latest_topic_search
+Những bài viết mới đăng về thị trường lao động,latest_topic_search
+Tìm bài viết mới nhất về giá xăng dầu,latest_topic_search
+Có tin mới nhất nào về chứng khoán hôm nay không?,latest_topic_search
+Liệt kê bài báo thuộc chuyên mục kinh tế,topic_search
+Hiển thị bài viết trong danh mục thể thao,topic_search
+Cho tôi danh sách tin ở chuyên mục công nghệ,topic_search
+Chỉ lấy tin trong mục giải trí,topic_search
+Cho xem các bài thuộc danh mục thời sự,topic_search
+Lọc danh sách bài viết theo chuyên mục kinh tế,topic_search
+Mở chuyên mục thời sự cho tôi xem,topic_search
+Xem tin tức thuộc chuyên mục thể thao,topic_search
+Lấy các bài viết ở chuyên mục giải trí,topic_search
+Hiển thị các bài báo thuộc mục công nghệ,topic_search
+Chuyên mục thời sự hôm nay có gì?,topic_search
+Tìm các bài viết trong chuyên mục kinh tế,topic_search
+Lọc bài báo theo chuyên mục thể thao,topic_search
+Xem danh sách bài báo trong mục công nghệ,topic_search
+Cho tôi xem các bài ở chuyên mục giải trí,topic_search
+Truy vấn các bài báo thuộc danh mục thời sự,topic_search
+Liệt kê tin tức thuộc chuyên mục giải trí,topic_search
+Hiển thị danh sách bài báo mục kinh tế,topic_search
+Mở danh mục thể thao và liệt kê các bài viết,topic_search
+Các bài báo trong chuyên mục công nghệ,topic_search
+Cho xem tin thuộc lĩnh vực thể thao,topic_search
+Lọc tin tức thuộc chuyên mục thời sự,topic_search
+Xem tất cả bài viết của chuyên mục kinh tế,topic_search
+Danh sách bài báo trong chuyên mục giải trí,topic_search
+Lấy tin tức ở mục công nghệ trên VnExpress,topic_search
+Xem các bài báo chuyên mục thời sự của Tuổi Trẻ,topic_search
+Tìm các bài thuộc chuyên mục thể thao không lấy Tiền Phong,topic_search
+Cho xem mục kinh tế,topic_search
+Hiển thị chuyên mục công nghệ,topic_search
+Danh mục giải trí có những bài nào?,topic_search
+Lọc bài viết chuyên mục thời sự,topic_search
+Mở mục thể thao,topic_search
+Xem các bài báo trong chuyên mục giải trí,topic_search
+Lấy 10 bài thuộc chuyên mục kinh tế,topic_search
+Xem danh sách bài viết thuộc chuyên mục thời sự,topic_search
+Cho tôi các tin trong danh mục công nghệ,topic_search
+tìm bài báo về AI,semantic_search
+tìm kiếm tin tức về kinh tế,semantic_search
+tìm các bài viết về giáo dục,semantic_search
+tra cứu bài báo về môi trường,semantic_search
+tìm tin về bóng đá,semantic_search
+bài báo liên quan đến trí tuệ nhân tạo,semantic_search
+tìm thông tin báo chí về du lịch,semantic_search
+các bài viết về biến đổi khí hậu,semantic_search
+tìm bài báo về chủ đề y tế,semantic_search
+có bài báo nào về công nghệ không,semantic_search
+Tra cứu tin về chính sách năng lượng,semantic_search
+Cho tôi những bài viết về an ninh mạng,semantic_search
+Có nội dung nào về thị trường lao động?,semantic_search
+Tìm các bài báo về nghiên cứu khoa học,semantic_search
+Tìm tin tức liên quan đến nông nghiệp,semantic_search
+Tìm bài viết phân tích nguyên nhân giá vàng tăng,semantic_search
+Tìm các bài báo về biện pháp giảm thiểu ô nhiễm nhựa đại dương,semantic_search
 Tìm bài báo về chính sách tiền tệ,semantic_search
 Tra cứu thông tin về luật giao thông trên báo chí,semantic_search
 Có bài nào nói về diễn biến thị trường chứng khoán không,semantic_search
@@ -152,14 +206,68 @@ Cho tôi bài viết về phát triển năng lượng tái tạo,semantic_searc
 Tìm hiểu thông tin báo chí về giá vàng,semantic_search
 Các bài viết phân tích tình trạng thất nghiệp,semantic_search
 Tìm báo về tình hình ngành du lịch,semantic_search
-Cho tôi xem các tin nổi bật mới cập nhật,latest_news
-Tổng hợp tin tức mới nhất,latest_news
-Danh sách những tin mới trong ngày,latest_news
-Có sự kiện nào mới được đăng không,latest_news
-Mở mục tin mới cập nhật,latest_news
-Đọc các tin vừa xuất bản,latest_news
-Tin tức được cập nhật gần đây,latest_news
-Xem những bài mới được đăng hôm nay,latest_news
+"Tìm bài về bóng đá, bỏ qua các bài vừa xem",semantic_search
+Tìm tin về lũ lụt ngoài báo Tiền Phong,semantic_search
+Tìm bài viết thuộc lĩnh vực y tế và sức khỏe,semantic_search
+Có bài báo nào viết về văn hóa truyền thống không?,semantic_search
+Tra cứu các bài viết về pháp luật và an toàn giao thông,semantic_search
+Tìm kiếm bài báo về tình hình thế giới và ngoại giao,semantic_search
+Lọc các bài viết nói về giáo dục phổ thông,semantic_search
+Tìm các bài báo nhắc đến Mbappe,semantic_search
+Có bài nào viết về chuyển đổi số trong doanh nghiệp không,semantic_search
+Tìm thông tin về bảo vệ môi trường xanh,semantic_search
+Tra cứu các bài báo về vấn đề xã hội hiện nay,semantic_search
+tóm tắt bài báo,summarization
+tóm tắt nội dung,summarization
+ý chính bài báo,summarization
+nội dung chính của bài viết,summarization
+tóm lược bài báo,summarization
+rút gọn nội dung bài viết,summarization
+bản tóm tắt ngắn,summarization
+tóm tắt bài này giúp tôi,summarization
+hãy nêu những ý chính,summarization
+tổng hợp nội dung bài báo,summarization
+Tóm gọn bài báo trong vài câu,summarization
+Hãy viết bản tóm tắt cho nội dung này,summarization
+Khái quát nội dung của bài viết,summarization
+Tóm tắt ngắn các thông tin quan trọng,summarization
+Bài báo này có những điểm nổi bật nào?,summarization
+Tóm tắt bài số 6,summarization
+Tóm tắt tin thứ tư,summarization
+Tóm tắt kết quả đầu tiên,summarization
+Tóm lược bài cuối trong danh sách,summarization
+Tóm tắt giúp tôi tin vừa đọc,summarization
+tom tat bai thu ba,summarization
+Rút gọn tin này trong hai câu,summarization
+Nêu ý chính của kết quả số 2,summarization
+Tóm tắt bài số 1 giúp mình,summarization
+Hãy tóm tắt ngắn gọn bài vừa chọn,summarization
+Nói ngắn gọn hơn về bài báo này,summarization
+Tóm lược lại nội dung chính bài số 2,summarization
+Cho tôi bản tóm tắt bài thứ nhất,summarization
+Tóm tắt bài báo này trong 3 câu,summarization
+Viết tóm tắt nhanh cho bài vừa mở,summarization
+Gom các ý chính của bài báo số 3,summarization
+Tóm tắt tin tức này thật ngắn gọn,summarization
+Điểm lại ý chính của bài viết trên,summarization
+Rút gọn bài số 5 thành một đoạn ngắn,summarization
+Tóm tắt ngắn gọn nội dung bài này,summarization
+Hãy tóm tắt bài thứ hai giúp tôi,summarization
+toàn văn bài báo,article_detail
+nội dung đầy đủ bài viết,article_detail
+xem chi tiết bài báo,article_detail
+mở bài báo gốc,article_detail
+đọc toàn bộ bài báo,article_detail
+hiển thị nội dung bài viết,article_detail
+cho xem nội dung đầy đủ,article_detail
+xem bài báo đã tìm thấy,article_detail
+mở toàn văn bài viết,article_detail
+thông tin chi tiết của bài báo,article_detail
+tôi muốn đọc bài báo gốc,article_detail
+cho tôi đọc toàn bộ bài viết,article_detail
+hiển thị toàn bộ nội dung bài báo,article_detail
+tôi muốn xem bài báo đầy đủ,article_detail
+đọc nội dung gốc của bài báo,article_detail
 Mở bài số 4,article_detail
 Xem toàn văn bài thứ năm,article_detail
 Cho tôi đọc tin số 3,article_detail
@@ -172,22 +280,126 @@ Cho xem tin kế tiếp,article_detail
 Mở tin cuối,article_detail
 mo bai so 5,article_detail
 xem tin thu tu,article_detail
-Tóm tắt bài số 6,summarization
-Tóm tắt tin thứ tư,summarization
-Tóm tắt kết quả đầu tiên,summarization
-Tóm lược bài cuối trong danh sách,summarization
-Tóm tắt giúp tôi tin vừa đọc,summarization
-tom tat bai thu ba,summarization
-Rút gọn tin này trong hai câu,summarization
-Nêu ý chính của kết quả số 2,summarization
+Hiển thị chi tiết bài báo số 2,article_detail
+Đọc nguyên văn bài viết này,article_detail
+Mở toàn bộ nội dung kết quả thứ ba,article_detail
+Xem lại bài trước đó trong danh sách,article_detail
+Cho tôi đọc chi tiết bài đầu tiên,article_detail
+Mở bài báo vừa tìm được,article_detail
+Đọc toàn văn tin số 1,article_detail
+Cho tôi xem toàn văn bài số 2,article_detail
+Mở chi tiết bài viết vừa chọn,article_detail
+Đọc toàn bộ nội dung kết quả số 1,article_detail
+Xem đầy đủ bài thứ ba,article_detail
+dự án ở Sơn La xây bao nhiêu công trình,question_answering
+ai cung cấp thông tin trong bài báo,question_answering
+sự kiện xảy ra khi nào,question_answering
+dự án triển khai ở đâu,question_answering
+nguyên nhân của sự việc là gì,question_answering
+hoạt động nào được thực hiện,question_answering
+kết quả của dự án là gì,question_answering
+tổng kinh phí của dự án bao nhiêu,question_answering
+ai tham gia hoạt động này,question_answering
+bài báo cho biết điều gì về sự kiện,question_answering
+"Theo bài báo, nguyên nhân là gì?",question_answering
+Bài viết nêu ai chịu trách nhiệm?,question_answering
+Sự việc diễn ra ở địa điểm nào?,question_answering
+"Theo thông tin trong bài, điều gì đã xảy ra?",question_answering
+Bài báo đưa ra con số nào?,question_answering
 Bài số 5 nói về sự kiện gì?,question_answering
 Tin thứ ba được đăng khi nào?,question_answering
 Kết quả thứ hai do báo nào đăng?,question_answering
 Trong tin này ai là nhân vật chính?,question_answering
 Bài vừa xem có nhắc đến số liệu nào không?,question_answering
 Bài cuối cùng nói về chuyện gì?,question_answering
-Tin mới nhất trừ báo Tuổi Trẻ,latest_news
-Cho tôi tin mới nhất trên tất cả các báo,latest_news
-Tin mới hôm nay nhưng không lấy bài của VnExpress,latest_news
-"Tìm bài về bóng đá, bỏ qua các bài vừa xem",semantic_search
-Tìm tin về lũ lụt ngoài báo Tiền Phong,semantic_search
+Vì sao giá vàng tăng mạnh trong thời gian qua?,question_answering
+Ai là người giành Quả Bóng Vàng 2026?,question_answering
+Dự án này nằm ở tỉnh nào?,question_answering
+Chính phủ đã đưa ra giải pháp gì?,question_answering
+Có bao nhiêu người bị ảnh hưởng bởi cơn bão?,question_answering
+Ông ấy giữ chức vụ gì trong công ty?,question_answering
+Lý do nào khiến cổ phiếu giảm điểm?,question_answering
+Thời gian diễn ra hội nghị là bao lâu?,question_answering
+Hai bài báo khác nhau ở điểm nào?,question_answering
+Tỷ lệ tăng trưởng đạt mức bao nhiêu phần trăm?,question_answering
+Biện pháp khắc phục được nêu trong bài là gì?,question_answering
+Trận đấu kết thúc với tỷ số bao nhiêu?,question_answering
+Họ chiếm bao nhiêu phần trăm nhân lực?,question_answering
+Cơ quan nào chủ trì tổ chức sự kiện này?,question_answering
+Chi phí đầu tư ước tính khoảng bao nhiêu tỷ đồng?,question_answering
+So sánh bài 1 và bài 2 khác nhau ở đâu?,question_answering
+Tại sao vụ việc này lại xảy ra?,question_answering
+Ai đã phát biểu trong hội nghị này?,question_answering
+Số liệu trong bài viết là bao nhiêu?,question_answering
+Phân loại bài báo này thuộc chuyên mục nào,text_classification
+Bài viết này thuộc chuyên mục gì?,text_classification
+Xác định chủ đề của bài báo số 1,text_classification
+Bài số 2 thuộc lĩnh vực nào?,text_classification
+Hãy phân loại chủ đề bài viết vừa mở,text_classification
+Phân loại đoạn văn sau: Giá vàng SJC hôm nay tăng vọt lên mức kỷ lục mới,text_classification
+Phân loại văn bản: Đội tuyển Việt Nam giành chiến thắng thuyết phục 3-0 trên sân nhà,text_classification
+Đoạn tin này thuộc chuyên mục nào: Apple ra mắt chip xử lý trí tuệ nhân tạo thế hệ mới,text_classification
+Xếp loại bài báo thứ ba vào đúng chuyên mục,text_classification
+Bài vừa đọc thuộc chủ đề gì vậy?,text_classification
+Kiểm tra xem bài báo này thuộc chuyên mục nào,text_classification
+Phân loại chủ đề cho tin tức này giúp tôi,text_classification
+Nội dung bài số 4 thuộc lĩnh vực gì?,text_classification
+Xác định chuyên mục cho kết quả đầu tiên,text_classification
+"Phân loại tin: Ngân hàng Nhà nước điều chỉnh tỷ giá trung tâm sáng nay",text_classification
+"Phân loại bài viết: Bộ phim mới thu về hơn 100 tỷ đồng sau tuần đầu công chiếu",text_classification
+Hãy xếp loại chủ đề cho đoạn văn bản này,text_classification
+Tin vừa xem nằm ở chuyên mục nào?,text_classification
+Cho biết bài báo này được phân loại vào mục nào,text_classification
+Nhận diện chủ đề của bài viết đang chọn,text_classification
+Phân loại văn bản sau đây giúp mình nhé,text_classification
+Bài báo số 5 nên xếp vào chuyên mục nào?,text_classification
+Phân loại nội dung bài viết này,text_classification
+Xác định xem tin này thuộc chủ đề gì,text_classification
+Phân loại tự động bài báo vừa tìm được,text_classification
+Kết quả số 2 thuộc chuyên mục nào trong năm mục?,text_classification
+Hãy phân loại đoạn tin ngắn sau giúp tôi,text_classification
+Bài này nói về lĩnh vực nào trong báo chí?,text_classification
+Chuyên mục phù hợp nhất cho bài báo này là gì?,text_classification
+Phân loại bài vừa rồi sang chuyên mục đúng,text_classification
+Tin thứ hai thuộc nhóm chủ đề nào?,text_classification
+Phân loại bài số 1 vào chuyên mục phù hợp,text_classification
+Hãy xác định chủ đề cho văn bản này,text_classification
+Phân loại giúp tôi bài báo đang đọc thuộc mục nào,text_classification
+Xác định lĩnh vực của bài viết này giúp mình,text_classification
+Phân loại đoạn tin trên thuộc chuyên mục gì,text_classification
+Gợi ý bài viết tương tự bài này,recommendation
+Tìm các bài báo tương tự bài số 1,recommendation
+Hôm nay tôi nên đọc tin gì?,recommendation
+Gợi ý tin tức phù hợp với sở thích của tôi,recommendation
+Đề xuất thêm các bài báo liên quan đến bài vừa đọc,recommendation
+Có bài viết nào giống bài này không?,recommendation
+Gợi ý cho tôi một vài bài báo đáng chú ý,recommendation
+Tìm bài viết khác cùng chủ đề với bài số 2,recommendation
+Đề xuất bài báo hay nên đọc hôm nay,recommendation
+Gợi ý tin nổi bật cho tôi đọc tiếp,recommendation
+Tìm các bài tương tự với kết quả vừa chọn,recommendation
+Tôi nên đọc tiếp bài nào sau bài này?,recommendation
+Gợi ý thêm tin tức theo chủ đề tôi quan tâm,recommendation
+Đề xuất danh sách bài viết tương đồng với bài đang mở,recommendation
+Có tin nào liên quan đến bài vừa xem không?,recommendation
+Gợi ý các bài báo mới hợp với gu đọc của tôi,recommendation
+Tìm thêm bài viết giống với nội dung bài thứ ba,recommendation
+Hãy đề xuất cho tôi 4 bài báo để đọc,recommendation
+Gợi ý tin đọc thêm liên quan đến bài số 4,recommendation
+Cho tôi xem những bài viết tương tự bài vừa rồi,recommendation
+Đọc xong bài này thì nên xem bài nào tiếp theo?,recommendation
+Gợi ý các bài báo có nội dung gần giống bài này,recommendation
+Đề xuất tin tức nổi bật hôm nay cho tôi,recommendation
+Tìm bài viết cùng chủ đề để đọc thêm,recommendation
+Gợi ý bài báo dựa trên lịch sử đọc của tôi,recommendation
+Có bài báo nào tương tự bài đầu tiên không?,recommendation
+Cho tôi vài gợi ý bài đọc thú vị hôm nay,recommendation
+Đề xuất các bài báo tương tự kết quả số 1,recommendation
+Gợi ý tin tức liên quan giúp tôi đọc tiếp,recommendation
+Tìm những bài viết giống chủ đề của bài vừa mở,recommendation
+Tôi muốn xem thêm bài báo được gợi ý cho mình,recommendation
+Đề xuất bài viết mới phù hợp với tôi,recommendation
+Gợi ý thêm những bài tương tự như bài vừa rồi,recommendation
+Đề xuất cho tôi các tin tức phù hợp để đọc tiếp,recommendation
+Gợi ý bài đọc tiếp theo dựa trên mối quan tâm của tôi,recommendation
+Gợi ý vài bài báo giống với bài số 3,recommendation

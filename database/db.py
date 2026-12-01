@@ -1,13 +1,15 @@
-"""SQLAlchemy engine, Article ORM model, and automatic schema initialization."""
+"""SQLAlchemy engine, ORM models, and automatic schema initialization."""
 
 from __future__ import annotations
 
 from functools import lru_cache
+import json
+from typing import Any
 
-from sqlalchemy import Column, DateTime, Index, String, Text, create_engine, inspect, text
+from sqlalchemy import Column, DateTime, Index, Integer, String, Text, create_engine, inspect, text
 from sqlalchemy.orm import declarative_base, sessionmaker
 
-from config import DATA_DIR, DATABASE_URL, NEWS_DB_PATH
+from config import CHUNK_METADATA_PATH, DATA_DIR, DATABASE_URL, NEWS_DB_PATH
 
 engine = create_engine(
     DATABASE_URL,
@@ -46,6 +48,63 @@ class Article(Base):
     )
 
 
+class ArticleChunk(Base):
+    """Chunked article passage linked to its FAISS vector_id."""
+
+    __tablename__ = "article_chunks"
+
+    vector_id = Column(Integer, primary_key=True, autoincrement=False)
+    article_id = Column(String(100), index=True, nullable=False)
+    chunk_id = Column(Integer, nullable=False)
+    text = Column(Text, nullable=False)
+
+
+def migrate_chunks_from_json(connection=None) -> int:
+    """Populate article_chunks from CHUNK_METADATA_PATH once when the table is empty."""
+    if connection is None:
+        Base.metadata.create_all(bind=engine)
+        with engine.begin() as conn:
+            return migrate_chunks_from_json(conn)
+
+    existing_count = connection.execute(text("SELECT COUNT(*) FROM article_chunks")).scalar() or 0
+    if existing_count > 0 or not CHUNK_METADATA_PATH.exists():
+        return 0
+
+    with CHUNK_METADATA_PATH.open("r", encoding="utf-8") as file:
+        metadata = json.load(file)
+
+    if not isinstance(metadata, list) or not metadata:
+        return 0
+
+    insert_stmt = text(
+        "INSERT INTO article_chunks (vector_id, article_id, chunk_id, text) "
+        "VALUES (:vector_id, :article_id, :chunk_id, :text)"
+    )
+    batch: list[dict[str, Any]] = []
+    inserted = 0
+    for item in metadata:
+        if not isinstance(item, dict):
+            continue
+        batch.append(
+            {
+                "vector_id": int(item["vector_id"]),
+                "article_id": str(item.get("article_id") or ""),
+                "chunk_id": int(item.get("chunk_id", 0)),
+                "text": str(item.get("text") or ""),
+            }
+        )
+        if len(batch) >= 5000:
+            connection.execute(insert_stmt, batch)
+            inserted += len(batch)
+            batch.clear()
+
+    if batch:
+        connection.execute(insert_stmt, batch)
+        inserted += len(batch)
+
+    return inserted
+
+
 def rebuild_fts_index(connection=None) -> None:
     """Create and repopulate the FTS5 virtual table from articles."""
     fts_ddl = (
@@ -75,19 +134,15 @@ def init_db() -> None:
 
     inspector = inspect(engine)
     existing_columns = {column["name"] for column in inspector.get_columns("articles")}
-    existing_indexes = {index["name"] for index in inspector.get_indexes("articles")}
 
     with engine.begin() as connection:
         if "published_at" not in existing_columns:
             connection.execute(text("ALTER TABLE articles ADD COLUMN published_at DATETIME"))
 
-        for legacy_index in ("idx_articles_15k_category", "idx_articles_15k_source"):
-            if legacy_index in existing_indexes:
-                connection.execute(text(f"DROP INDEX IF EXISTS {legacy_index}"))
-
         connection.execute(text("CREATE INDEX IF NOT EXISTS idx_articles_category ON articles (category)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS idx_articles_source ON articles (source)"))
         connection.execute(text("CREATE INDEX IF NOT EXISTS idx_articles_published_at ON articles (published_at)"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS idx_article_chunks_article_id ON article_chunks (article_id)"))
         connection.execute(
             text(
                 "CREATE VIRTUAL TABLE IF NOT EXISTS articles_fts USING fts5("
@@ -99,6 +154,7 @@ def init_db() -> None:
         fts_count = connection.execute(text("SELECT COUNT(*) FROM articles_fts")).scalar() or 0
         if fts_count != article_count:
             rebuild_fts_index(connection)
+        migrate_chunks_from_json(connection)
 
 
 @lru_cache(maxsize=1)

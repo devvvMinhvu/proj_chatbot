@@ -15,28 +15,58 @@ import hashlib
 import io
 from pathlib import Path
 import re
+import shutil
 import threading
 from typing import Any, Callable, Optional
 import wave
 
 import numpy as np
 
-from config import PIPER_MODELS_DIR
+from config import (
+    DEFAULT_TTS_HF_REPO,
+    DEFAULT_TTS_MAX_CHUNK_CHARS,
+    DEFAULT_TTS_SPEAKER_ID,
+    DEFAULT_TTS_VOICE,
+    PIPER_MODELS_DIR,
+)
 
-DEFAULT_VOICE = "vi_VN-vais1000-medium"
-FALLBACK_VOICE = "vi_VN-25hours_single-low"
+
+@dataclass(frozen=True)
+class PiperVoiceSpec:
+    """Metadata and synthesis defaults for a local Piper ONNX voice."""
+
+    voice_id: str
+    model_filename: str
+    config_filename: str
+    hf_repo: Optional[str] = None
+    speaker_id: Optional[int] = None
+    noise_scale: Optional[float] = None
+    noise_w_scale: Optional[float] = None
+
+
+DEFAULT_VOICE = DEFAULT_TTS_VOICE
+DEFAULT_SPEAKER_ID = DEFAULT_TTS_SPEAKER_ID
+FALLBACK_VOICE: Optional[str] = None
 VOICE_OPTIONS = {
-    "Nữ - VAIS1000 (Chất lượng cao)": "vi_VN-vais1000-medium",
-    "Nữ - 25Hours (Nhanh)": "vi_VN-25hours_single-low",
+    "Nữ - Minh Anh": DEFAULT_VOICE,
 }
-DEFAULT_RATE = "+0%"
+VOICE_SPECS: dict[str, PiperVoiceSpec] = {
+    DEFAULT_VOICE: PiperVoiceSpec(
+        voice_id=DEFAULT_VOICE,
+        model_filename=f"{DEFAULT_VOICE}.onnx",
+        config_filename=f"{DEFAULT_VOICE}.onnx.json",
+        hf_repo=DEFAULT_TTS_HF_REPO,
+        speaker_id=DEFAULT_SPEAKER_ID,
+    ),
+}
+DEFAULT_RATE = "-20%"
 DEFAULT_VOLUME = "+0%"
 
 FIRST_CHUNK_MAX_CHARS = 160
-MAX_CHUNK_CHARS = 380
+MAX_CHUNK_CHARS = DEFAULT_TTS_MAX_CHUNK_CHARS
 AUDIO_MIME_TYPE = "audio/wav"
 MEMORY_CACHE_MAX_ENTRIES = 64
-CACHE_VERSION = "piper-tts-v1"
+CACHE_VERSION = "piper-tts-v2"
 
 PIPER_DIR = PIPER_MODELS_DIR
 
@@ -69,8 +99,15 @@ class TTSResult:
         return bool(self.audio_bytes) and bool(self.failed_segments)
 
 
-def _cache_key(text: str, voice: str, rate: str, volume: str) -> str:
-    payload = "\0".join((CACHE_VERSION, voice, rate, volume, text))
+def _cache_key(
+    text: str,
+    voice: str,
+    rate: str,
+    volume: str,
+    speaker_id: Optional[int] = None,
+) -> str:
+    speaker_tag = "" if speaker_id is None else str(speaker_id)
+    payload = "\0".join((CACHE_VERSION, voice, speaker_tag, rate, volume, text))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -79,8 +116,10 @@ def _read_memory_cache(
     voice: str,
     rate: str,
     volume: str,
+    speaker_id: Optional[int] = None,
 ) -> Optional[tuple[bytes, float]]:
-    key = _cache_key(text, voice, rate, volume)
+    resolved_speaker = _resolve_voice_spec(voice).speaker_id if speaker_id is None else speaker_id
+    key = _cache_key(text, voice, rate, volume, speaker_id=resolved_speaker)
     with _MEMORY_CACHE_LOCK:
         entry = _MEMORY_CACHE.get(key)
         if entry is None:
@@ -96,10 +135,12 @@ def _write_memory_cache(
     volume: str,
     data: bytes,
     duration_seconds: float,
+    speaker_id: Optional[int] = None,
 ) -> None:
     if not data or MEMORY_CACHE_MAX_ENTRIES <= 0:
         return
-    key = _cache_key(text, voice, rate, volume)
+    resolved_speaker = _resolve_voice_spec(voice).speaker_id if speaker_id is None else speaker_id
+    key = _cache_key(text, voice, rate, volume, speaker_id=resolved_speaker)
     with _MEMORY_CACHE_LOCK:
         _MEMORY_CACHE[key] = (data, duration_seconds)
         _MEMORY_CACHE.move_to_end(key)
@@ -132,24 +173,50 @@ def _volume_to_scale(volume: str) -> float:
     return max(0.1, min(2.0, 1.0 + (pct / 100.0)))
 
 
+def _resolve_voice_spec(voice_name: str) -> PiperVoiceSpec:
+    """Resolve a Piper voice name into its model files and speaker configuration."""
+    clean = (voice_name or DEFAULT_VOICE).strip() or DEFAULT_VOICE
+    if clean in VOICE_SPECS:
+        return VOICE_SPECS[clean]
+    return PiperVoiceSpec(
+        voice_id=clean,
+        model_filename=f"{clean}.onnx",
+        config_filename=f"{clean}.onnx.json",
+    )
+
+
 @lru_cache(maxsize=2)
 def _load_piper_voice(voice_name: str):
     """Load a local Piper ONNX voice model lazily on CPU (auto-downloading if absent)."""
     from piper import PiperVoice
     from piper.download_voices import download_voice
 
-    voice_name = (voice_name or DEFAULT_VOICE).strip() or DEFAULT_VOICE
+    spec = _resolve_voice_spec(voice_name)
     model_dir = Path(PIPER_DIR)
-    model_path = model_dir / f"{voice_name}.onnx"
-    config_path = model_dir / f"{voice_name}.onnx.json"
+    model_path = model_dir / spec.model_filename
+    config_path = model_dir / spec.config_filename
 
     with _VOICE_LOAD_LOCK:
         if not (model_path.is_file() and config_path.is_file()):
             model_dir.mkdir(parents=True, exist_ok=True)
-            download_voice(voice_name, model_dir)
+            if spec.hf_repo:
+                from huggingface_hub import hf_hub_download
+
+                for filename, target_path in (
+                    (spec.model_filename, model_path),
+                    (spec.config_filename, config_path),
+                ):
+                    if not target_path.is_file():
+                        cached_file = hf_hub_download(
+                            repo_id=spec.hf_repo,
+                            filename=filename,
+                        )
+                        shutil.copy2(cached_file, target_path)
+            else:
+                download_voice(spec.voice_id, model_dir)
         if not (model_path.is_file() and config_path.is_file()):
             raise FileNotFoundError(
-                f"Không tìm thấy mô hình Piper '{voice_name}' tại {model_dir}"
+                f"Không tìm thấy mô hình Piper '{spec.voice_id}' tại {model_dir}"
             )
         return PiperVoice.load(
             str(model_path),
@@ -176,9 +243,13 @@ def _synthesize_wav_sync(
     """Synthesize one text phrase in RAM as WAV bytes and compute exact duration."""
     from piper import SynthesisConfig
 
-    piper_voice = _load_piper_voice(voice)
+    spec = _resolve_voice_spec(voice)
+    piper_voice = _load_piper_voice(spec.voice_id)
     syn_config = SynthesisConfig(
+        speaker_id=spec.speaker_id,
         length_scale=_rate_to_length_scale(rate),
+        noise_scale=spec.noise_scale,
+        noise_w_scale=spec.noise_w_scale,
         volume=_volume_to_scale(volume),
     )
 

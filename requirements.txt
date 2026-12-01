@@ -28,7 +28,7 @@ faiss-cpu==1.15.0
 pyvi==0.1.1
 dateparser==1.5.1
 
-# --- LLM (Qwen2.5 via a local Ollama server) ---
+# --- LLM (via a local Ollama server; model set by LLM_MODEL) ---
 ollama==0.6.3
 
 # --- Crawler ---
@@ -37,5 +37,6 @@ beautifulsoup4==4.15.0
 # --- Voice ---
 SpeechRecognition>=3.10.0
 piper-tts>=1.3.0
+huggingface-hub>=0.36.0
 streamlit-webrtc>=0.47.9
 av>=12.0.0

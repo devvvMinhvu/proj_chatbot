@@ -1,15 +1,15 @@
 """Bộ điều phối ý định cho trợ lý đọc báo.
 
-- greeting/introduction: trả lời trực tiếp.
-- topic_search: lọc bài báo theo chuyên mục (category) trong SQLite.
-- latest_topic_search: tìm theo từ khóa chủ đề trong SQLite, sắp xếp published_at mới nhất.
-- latest_news: truy vấn SQLite theo published_at; nếu còn bài thiếu ngày đăng, cảnh báo độ phủ dữ liệu.
-- semantic_search: Hybrid SQLite FTS5 + PhoBERT/FAISS, không gọi Qwen.
-- summarization: Hybrid retrieval (hoặc bài đang chọn) -> SQLite -> ViT5, không gọi Qwen.
-- article_detail: Hybrid retrieval (hoặc bài đang chọn) -> SQLite, không gọi Qwen.
-- question_answering: Hybrid retrieval (hoặc bài đang ghim) -> Qwen RAG.
-
-Các hàm điều phối chính trả về (answer, sources) cho giao diện Streamlit.
+- greeting / introduction: trả lời trực tiếp.
+- topic_search: lọc bài báo theo 5 chuyên mục chính (Thời sự, Kinh tế, Công nghệ, Giải trí, Thể thao).
+- latest_topic_search: tìm bài báo mới nhất theo từ khóa chủ đề và khoảng thời gian.
+- latest_news: danh sách bài báo mới nhất theo thời gian đăng.
+- semantic_search: tìm kiếm kết hợp từ khóa và ngữ nghĩa.
+- summarization: tóm tắt nội dung bài báo.
+- article_detail: hiển thị toàn văn bài báo.
+- question_answering: hỏi đáp dựa trên nội dung bài báo, hỗ trợ lịch sử hội thoại.
+- text_classification: phân loại chuyên mục cho bài báo hoặc đoạn văn bản.
+- recommendation: gợi ý bài viết tương tự hoặc phù hợp với mối quan tâm của người đọc.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ import re
 import unicodedata
 from typing import Any
 
-from config import CATEGORY_DISPLAY
+from config import CATEGORY_DISPLAY, SOURCE_DISPLAY
 from database.db import Article, SessionLocal
 from database.repository import (
     get_archive_date_range,
@@ -34,16 +34,18 @@ from nlp.conversation_state import ConversationState, ListRequest, TurnRecord, a
 from nlp.intent_classifier import predict_intent
 from nlp.keyword_stats import conversation_words
 from nlp import lexicon
-from nlp.premise_check import (
-    alternative_choice, alternative_reply, claim_parts, check_premise, premise_reply, subject_in,
+from nlp.recommender import (
+    recommend_for_article,
+    recommend_for_profile,
+    record_interaction,
 )
 from nlp.turn_parser import ParsedTurn, describe as describe_turn, parse_turn
-from processing.role_check import ROLE_VERBS
-from rag.evidence import Evidence, select_evidence, supported_by_text
+from processing.chunking import split_text
+from processing.sentences import split_sentences
 from processing.text_matching import accented_lower, matched_keywords
 
 
-# Nạp pipeline nặng theo nhu cầu, tránh import PyTorch ngay khi mở Streamlit.
+# Nạp pipeline nặng theo nhu cầu, tránh import PyTorch ngay khi mở ứng dụng.
 def ask(*args, **kwargs):
     from rag.pipeline import ask as pipeline_ask
 
@@ -80,15 +82,32 @@ def stream_answer(*args, **kwargs):
     return pipeline_stream_answer(*args, **kwargs)
 
 
-INTRODUCTION_RESPONSE = """Tôi là Trợ lý đọc báo thông minh, hỗ trợ bạn khai thác
-thông tin từ các bài báo tiếng Việt.
+def _extract_query_keywords(text: str) -> list[str]:
+    try:
+        from rag.pipeline import get_keyword_list
+
+        return get_keyword_list(text)
+    except Exception:
+        return _extract_content_tokens(text)
+
+
+def _normalize_label(value: str) -> str:
+    """Chuẩn hóa chữ hoa/thường, dấu tiếng Việt và dấu phân cách."""
+    value = str(value or "").casefold().replace("đ", "d")
+    value = unicodedata.normalize("NFD", value)
+    value = "".join(char for char in value if unicodedata.category(char) != "Mn")
+    return re.sub(r"[^a-z0-9]+", " ", value).strip()
+
+
+INTRODUCTION_RESPONSE = f"""Tôi là Trợ lý đọc báo thông minh, hỗ trợ bạn khai thác thông tin từ các bài báo tiếng Việt.
 
 Các chức năng chính:
-- Tìm bài báo theo chuyên mục và nguồn báo (VnExpress, Tuổi Trẻ, Tiền Phong).
-- Tìm kiếm kết hợp từ khóa chính xác (FTS5) và ngữ nghĩa (PhoBERT + FAISS).
-- Tìm bài báo mới nhất theo chủ đề hoặc chuyên mục.
-- Tóm tắt bài báo bằng mô hình ViT5.
-- Hỏi đáp dựa trên bài báo bằng RAG và Qwen, hỗ trợ hỏi nối tiếp theo bài đang chọn.
+- Tìm bài báo theo chuyên mục và nguồn báo ({", ".join(SOURCE_DISPLAY.values())}).
+- Tìm kiếm bài báo theo từ khóa chính xác và ngữ nghĩa.
+- Cập nhật bài báo mới nhất theo chủ đề hoặc chuyên mục.
+- Tóm tắt nhanh nội dung bài báo.
+- Hỏi đáp trực tiếp dựa trên nội dung bài báo, hỗ trợ hỏi nối tiếp theo ngữ cảnh.
+- Phân loại chủ đề bài báo và gợi ý bài viết liên quan.
 """
 
 
@@ -98,15 +117,6 @@ TOPIC_QUERY_ALIASES = {
     "Công nghệ": ("công nghệ", "tech", "technology", "khoa học công nghệ", "khoa học và công nghệ"),
     "Giải trí": ("giải trí", "entertainment", "điện ảnh", "âm nhạc", "showbiz"),
     "Thể thao": ("thể thao", "sports"),
-    "Giáo dục": ("giáo dục", "education"),
-    "Y tế": ("y tế", "sức khỏe", "health", "medical"),
-    "Môi trường": ("môi trường", "environment"),
-    "Du lịch": ("du lịch", "travel", "tourism"),
-    "Pháp luật": ("pháp luật", "law", "legal"),
-    "Chính trị": ("chính trị", "politics", "political"),
-    "Xã hội": ("xã hội", "society"),
-    "Thế giới": ("thế giới", "world", "international", "quốc tế"),
-    "Văn hóa": ("văn hóa", "culture"),
 }
 
 CATEGORY_VALUE_ALIASES = {
@@ -115,22 +125,58 @@ CATEGORY_VALUE_ALIASES = {
     "Công nghệ": ("tech", "technology", "category tech", "cong nghe", "khoa hoc cong nghe"),
     "Giải trí": ("entertainment", "category entertainment", "giai tri"),
     "Thể thao": ("sports", "category sports", "the thao"),
-    "Giáo dục": ("education", "category education", "giao duc"),
-    "Y tế": ("health", "medical", "category health", "y te"),
-    "Môi trường": ("environment", "category environment", "moi truong"),
-    "Du lịch": ("travel", "tourism", "category travel", "du lich"),
-    "Pháp luật": ("law", "legal", "category law", "phap luat"),
-    "Chính trị": ("politics", "political", "category politics", "chinh tri"),
-    "Xã hội": ("society", "category society", "xa hoi"),
-    "Thế giới": ("world", "international", "category world", "the gioi"),
-    "Văn hóa": ("culture", "category culture", "van hoa"),
 }
 
-SOURCE_ALIASES = {
-    "vnexpress": ("vnexpress", "vn express"),
-    "tuoitre": ("tuoi tre", "tuoi tre online"),
-    "tienphong": ("tien phong", "bao tien phong"),
+_EXTRA_SOURCE_ALIASES: dict[str, tuple[str, ...]] = {
+    "vnexpress": ("vn express",),
+    "tuoitre": ("tuổi trẻ online", "tuoi tre online"),
+    "tienphong": ("báo tiền phong", "bao tien phong"),
 }
+
+SOURCE_ALIASES: dict[str, tuple[str, ...]] = {
+    slug: tuple(
+        dict.fromkeys(
+            norm
+            for part in (slug, label, *_EXTRA_SOURCE_ALIASES.get(slug, ()))
+            for norm in (_normalize_label(part),)
+            if norm
+        )
+    )
+    for slug, label in SOURCE_DISPLAY.items()
+}
+
+_PUBLISHER_STOP_TOKENS = {
+    tok
+    for aliases in SOURCE_ALIASES.values()
+    for alias in aliases
+    for tok in alias.split()
+}
+
+_SOURCE_MENTION_VARIANTS = sorted(
+    {
+        raw.strip()
+        for slug, label in SOURCE_DISPLAY.items()
+        for raw in (
+            slug,
+            label,
+            label.casefold(),
+            _normalize_label(label),
+            *_EXTRA_SOURCE_ALIASES.get(slug, ()),
+        )
+        if raw and raw.strip()
+    },
+    key=len,
+    reverse=True,
+)
+_SOURCE_MENTION_REGEX = re.compile(
+    r"\b(?:trên|từ|của)?\s*(?:báo\s+)?(?:"
+    + "|".join(
+        r"vn\s*express" if item.casefold() == "vn express" else r"\s+".join(re.escape(part) for part in item.split())
+        for item in _SOURCE_MENTION_VARIANTS
+    )
+    + r")\b",
+    flags=re.IGNORECASE,
+)
 
 LATEST_CUES = (
     "moi nhat",
@@ -154,23 +200,20 @@ LATEST_QUERY_STOPWORDS = {
     "day", "hom", "nay", "vua", "dang", "cap", "nhat", "cac",
     "nhung", "mot", "so", "tat", "ca", "trong", "theo", "noi",
     "dung", "chu", "de", "nhac", "toi", "de", "cap", "tren",
-    "cua", "tu", "vnexpress", "tuoi", "tre", "tien", "phong",
+    "cua", "tu",
     "article", "articles", "news", "latest", "newest", "recent",
     "recently", "today", "about", "find", "one", "mentioning",
     "search", "show", "me", "the", "for", "of",
-}
+} | _PUBLISHER_STOP_TOKENS
 
-
-def _normalize_label(value: str) -> str:
-    """Chuẩn hóa chữ hoa/thường, dấu tiếng Việt và dấu phân cách."""
-    value = str(value or "").casefold().replace("đ", "d")
-    value = unicodedata.normalize("NFD", value)
-    value = "".join(char for char in value if unicodedata.category(char) != "Mn")
-    return re.sub(r"[^a-z0-9]+", " ", value).strip()
+_CARD_TIP = (
+    '*Gợi ý: Nhấn **Tóm tắt**, **Đọc bài**, **Hỏi bài này** trên thẻ bên dưới, '
+    'hoặc gõ **"Tóm tắt bài số 1"**.*'
+)
 
 
 def _extract_source(question: str) -> str | None:
-    """Nhận diện nguồn báo (vnexpress, tuoitre, tienphong) được nhắc trong câu hỏi."""
+    """Nhận diện nguồn báo được nhắc trong câu hỏi."""
     normalized = f" {_normalize_label(question)} "
     matched = []
     for source_slug, aliases in SOURCE_ALIASES.items():
@@ -181,17 +224,12 @@ def _extract_source(question: str) -> str | None:
 
 def _strip_source_mentions(question: str) -> str:
     """Loại bỏ tên báo khỏi chuỗi truy vấn sau khi đã trích xuất bộ lọc source."""
-    cleaned = re.sub(
-        r"\b(?:trên|từ|của)?\s*(?:báo\s+)?(?:vn\s*express|tuổi\s+trẻ(?:\s+online)?|tuoi\s+tre|tiền\s+phong|tien\s+phong)\b",
-        " ",
-        question or "",
-        flags=re.IGNORECASE,
-    )
+    cleaned = _SOURCE_MENTION_REGEX.sub(" ", question or "")
     return " ".join(cleaned.split())
 
 
 def _extract_topic(question: str) -> str | None:
-    """Nhận diện một chủ đề đã được hỗ trợ trong câu người dùng."""
+    """Nhận diện một trong 5 chuyên mục chính được hỗ trợ trong câu người dùng."""
     normalized_question = f" {_normalize_label(question)} "
     matched_topics = set()
 
@@ -259,9 +297,6 @@ QUESTION_CUES = (
     "o dau", "la gi", "la ai", "ai la", "nguyen nhan", "co phai",
 )
 
-#: Classifier intents the question rule may override (category browsing is left alone).
-_SEARCH_INTENTS = {"semantic_search", "latest_topic_search", "unknown"}
-
 
 def _has_question_cue(question: str) -> bool:
     """Nhận biết câu hỏi cần trả lời (vì sao, bao nhiêu, ai…, hoặc kết thúc bằng '?')."""
@@ -275,6 +310,95 @@ def _has_latest_cue(question: str) -> bool:
     """Nhận biết yêu cầu ưu tiên bài báo mới nhất/gần đây."""
     normalized_question = f" {_normalize_label(question)} "
     return any(f" {cue} " in normalized_question for cue in LATEST_CUES)
+
+
+def _wants_classification(question: str, intent: str) -> bool:
+    """Detect user request to classify an article or text snippet into a news category."""
+    normalized = f" {_normalize_label(question)} "
+    explicit_cues = (
+        " phan loai ",
+        " xep loai ",
+        " thuoc chuyen muc nao ",
+        " thuoc chuyen muc gi ",
+        " thuoc linh vuc nao ",
+        " thuoc linh vuc gi ",
+        " thuoc chu de nao ",
+        " thuoc chu de gi ",
+        " xac dinh chu de ",
+        " xac dinh chuyen muc ",
+        " nhan dien chu de ",
+        " chuyen muc cua bai ",
+        " chu de cua bai ",
+    )
+    if any(cue in normalized for cue in explicit_cues):
+        return True
+    if intent == "text_classification":
+        if _has_topic_search_cue(question) and _extract_topic(question) is not None:
+            return False
+        return True
+    return False
+
+
+def _extract_classification_inline_text(question: str) -> str:
+    """Extract inline text to classify after ':' or an explicit classification prefix."""
+    raw = (question or "").strip()
+    if ":" in raw:
+        prefix, body = raw.split(":", 1)
+        body = body.strip()
+        prefix_norm = f" {_normalize_label(prefix)} "
+        if any(
+            cue in prefix_norm
+            for cue in (" phan loai ", " xep loai ", " chuyen muc ", " chu de ", " linh vuc ")
+        ) and len(body.split()) >= 3:
+            return body
+
+    match = re.match(
+        r"^\s*(?:hãy\s+)?(?:phân\s+loại|xếp\s+loại|xác\s+định\s+(?:chủ\s+đề|chuyên\s+mục))"
+        r"(?:\s+(?:văn\s+bản|đoạn\s+văn|nội\s+dung|tin|bài(?:\s+viết)?)\s*(?:sau|này)?)?\s*[:\-–]\s*(.+)$",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    if match:
+        candidate = match.group(1).strip()
+        if len(candidate.split()) >= 3:
+            return candidate
+    return ""
+
+
+def _wants_recommendation(question: str, intent: str) -> bool:
+    """Detect request for similar articles or personalized news recommendations."""
+    normalized = f" {_normalize_label(question)} "
+    similar_cues = (
+        " bai tuong tu ",
+        " tin tuong tu ",
+        " bai viet tuong tu ",
+        " bai bao tuong tu ",
+        " tuong tu bai ",
+        " giong bai nay ",
+        " giong bai do ",
+        " bai khac cung chu de ",
+        " tin khac cung chu de ",
+        " lien quan den bai nay ",
+        " lien quan den bai so ",
+        " lien quan den bai thu ",
+        " lien quan den tin nay ",
+    )
+    profile_cues = (
+        " goi y ",
+        " de xuat bai ",
+        " de xuat tin ",
+        " de xuat cho toi ",
+        " de xuat doc ",
+        " nen doc gi ",
+        " doc gi hom nay ",
+        " doc gi tiep ",
+        " bai nao hay ",
+    )
+    if any(cue in normalized for cue in similar_cues + profile_cues):
+        return True
+    if intent == "recommendation" and not _has_search_cue(question) and not _has_latest_cue(question):
+        return True
+    return False
 
 
 def _extract_latest_topic_terms(question: str) -> list[str]:
@@ -306,6 +430,7 @@ _FOLLOWUP_STOPWORDS = {
     "tu", "tren", "nhung", "cac", "cai", "them", "con", "nua", "khong",
 }
 
+
 def _extract_content_tokens(question: str) -> list[str]:
     """Extract normalized alphanumeric tokens excluding stopwords."""
     tokens = re.findall(r"[a-z0-9]+", _normalize_label(question))
@@ -324,141 +449,6 @@ def _wants_summary_or_detail(question: str, intent: str) -> tuple[bool, bool]:
         for cue in (" toan van ", " chi tiet ", " doc bai ", " noi dung day du ", " xem bai ", " xem chi tiet ")
     )
     return wants_summary, wants_detail
-
-
-def _resolve_reference_article(
-    question: str,
-    context_sources: list[dict[str, Any]] | None,
-    pinned_article: dict[str, Any] | None,
-    active_article: dict[str, Any] | None = None,
-) -> tuple[dict[str, Any] | None, bool, str | None]:
-    """Resolve ordinal, demonstrative, or in-list source references to a target article.
-
-    Returns ``(target_article, matched_reference, error_message)``.
-    """
-    normalized = f" {_normalize_label(question)} "
-
-    # Check explicit Vietnamese ordinal phrases (longest / unambiguous forms first).
-    word_ordinals: tuple[tuple[str, int], ...] = (
-        ("bai dau tien", 0),
-        ("tin dau tien", 0),
-        ("bai thu nhat", 0),
-        ("bai thu hai", 1),
-        ("bai thu ba", 2),
-        ("bai thu tu", 3),
-        ("bai thu nam", 4),
-        ("bai thu sau", 5),
-        ("bai thu bay", 6),
-        ("bai thu tam", 7),
-        ("bai thu chin", 8),
-        ("bai thu muoi", 9),
-        ("bai dau", 0),
-        ("tin dau", 0),
-        ("bai mot", 0),
-        ("bai hai", 1),
-        ("bai ba", 2),
-        ("bai bon", 3),
-        ("bai nam", 4),
-        ("bai sau", 5),
-        ("bai bay", 6),
-        ("bai tam", 7),
-        ("bai chin", 8),
-        ("bai muoi", 9),
-    )
-
-    requested_idx: int | None = None
-    explicit_ordinal_found = False
-
-    match = re.search(
-        r"\b(?:bai(?:\s+(?:bao|viet))?|tin|muc|ket\s+qua)\s+(?:so\s+|thu\s+)?(\d{1,2})\b",
-        normalized,
-    )
-    if not match:
-        match = re.match(
-            r"^\s*(?:xem|doc|tom\s+tat|chon|mo)?\s*so\s+(\d{1,2})\s*$",
-            normalized.strip(),
-        )
-    if match:
-        requested_idx = int(match.group(1)) - 1
-        explicit_ordinal_found = True
-    else:
-        for phrase, idx in word_ordinals:
-            if f" {phrase} " not in normalized:
-                continue
-            # Avoid misclassifying "bài năm 2026" as ordinal 5.
-            if phrase == "bai nam" and re.search(r"\bbai nam \d", normalized):
-                continue
-            requested_idx = idx
-            explicit_ordinal_found = True
-            break
-
-    if explicit_ordinal_found and requested_idx is not None:
-        if not context_sources:
-            return (
-                None,
-                True,
-                "Hiện chưa có danh sách bài báo nào trong cuộc trò chuyện. "
-                "Bạn hãy tìm kiếm chủ đề hoặc xem tin mới nhất trước khi chọn số thứ tự bài.",
-            )
-        if requested_idx < 0 or requested_idx >= len(context_sources):
-            return (
-                None,
-                True,
-                f"Danh sách vừa rồi chỉ có {len(context_sources)} bài báo "
-                f"(từ số 1 đến số {len(context_sources)}). Bạn hãy chọn số thứ tự trong khoảng này.",
-            )
-        return context_sources[requested_idx], True, None
-
-    if re.search(
-        r"\b(?:bai\s+cuoi(?:\s+cung)?|tin\s+cuoi\s+cung|(?:doc|tom\s+tat|xem)\s+tin\s+cuoi(?:\s|$))",
-        normalized,
-    ):
-        if not context_sources:
-            return None, True, "Hiện chưa có danh sách bài báo nào để chọn bài cuối."
-        return context_sources[-1], True, None
-
-    if any(
-        phrase in normalized
-        for phrase in (
-            " bai nay ",
-            " bai do ",
-            " bai vua roi ",
-            " bai bao nay ",
-            " bai bao do ",
-            " tin nay ",
-            " tin do ",
-        )
-    ):
-        target = pinned_article or active_article or (context_sources[0] if context_sources else None)
-        if target is None:
-            return (
-                None,
-                True,
-                "Hiện chưa có bài báo nào đang được chọn. "
-                "Bạn hãy tìm kiếm hoặc chọn một bài báo trước nhé.",
-            )
-        return target, True, None
-
-    # Publisher selection inside existing search results (e.g., "tóm tắt bài trên Tuổi Trẻ").
-    if context_sources:
-        mentioned_source = _extract_source(question)
-        if mentioned_source:
-            wants_summary, wants_detail = _wants_summary_or_detail(question, "")
-            without_source = _strip_source_mentions(question)
-            if (wants_summary or wants_detail) and not _extract_content_tokens(without_source):
-                for item in context_sources:
-                    if (item.get("source") or "").casefold() == mentioned_source:
-                        return item, True, None
-
-    return None, False, None
-
-
-def _is_bare_followup_request(question: str, intent: str) -> bool:
-    """Detect short follow-up commands without an explicit topic or target."""
-    wants_summary, wants_detail = _wants_summary_or_detail(question, intent)
-    if not (wants_summary or wants_detail):
-        return False
-    return len(_extract_content_tokens(question)) == 0
 
 
 def _get_latest_news(limit: int = 10, **filters: Any):
@@ -527,14 +517,13 @@ def _format_latest_topic_search(
     if dated_count == 0:
         return (
             f"Tôi tìm thấy {total_count} bài báo có nội dung khớp **{topic_text}**, "
-            "nhưng các bài này chưa có ngày đăng trong database nên chưa thể "
+            "nhưng các bài này chưa có thông tin ngày đăng nên chưa thể "
             "xác định bài nào mới nhất."
         )
 
     lines = [
         f"## Bài báo mới nhất về: {topic_text}",
-        f"Tìm thấy {total_count} bài khớp từ khóa (có ngày đăng ở {dated_count} bài); "
-        f"hiển thị {len(articles)} bài mới nhất.",
+        f"Tìm thấy {total_count} bài phù hợp; hiển thị {len(articles)} bài mới nhất.",
     ]
 
     if not concise:
@@ -556,14 +545,12 @@ def _format_latest_topic_search(
     if missing_date_count > 0:
         lines.append(
             f"\n**Lưu ý:** {missing_date_count} bài khớp từ khóa chưa có ngày đăng, "
-            "nên không thể xếp hạng mới nhất."
+            "nên chưa thể sắp xếp theo thời gian mới nhất."
         )
     if dated_count > len(articles) and not concise:
-        lines.append(f"\nĐang hiển thị {len(articles)}/{dated_count} bài có ngày đăng.")
+        lines.append(f"\nĐang hiển thị {len(articles)}/{dated_count} bài mới nhất.")
     if concise:
-        lines.append(
-            '💡 *Nhấn **✨ Tóm tắt**, **📖 Đọc bài**, **💬 Hỏi bài này** trên thẻ bên dưới, hoặc gõ **"Tóm tắt bài số 1"**.*'
-        )
+        lines.append(_CARD_TIP)
 
     return "\n\n".join(lines)
 
@@ -576,15 +563,15 @@ def _format_topic_search(
     available_categories: list[str],
     concise: bool = False,
 ) -> str:
-    """Trình bày kết quả lọc theo chuyên mục và nêu rõ khi thiếu dữ liệu."""
+    """Trình bày kết quả lọc theo chuyên mục."""
     if not category_found:
         if available_categories:
             available_text = ", ".join(str(value) for value in sorted(set(available_categories)))
             return (
                 f"Tôi chưa tìm thấy chuyên mục **{topic}** trong dữ liệu hiện tại. "
-                f"Các giá trị category đang có trong database: {available_text}."
+                f"Các chuyên mục hiện có: {available_text}."
             )
-        return "Database hiện chưa có giá trị category để tìm bài báo theo chủ đề."
+        return "Hiện chưa có dữ liệu chuyên mục để tìm bài báo theo chủ đề."
 
     if not articles:
         return f"Hiện chưa có bài báo thuộc chuyên mục **{topic}**."
@@ -610,16 +597,14 @@ def _format_topic_search(
     if total_count > len(articles) and not concise:
         lines.append(f"\nĐang hiển thị {len(articles)}/{total_count} bài báo phù hợp.")
     if concise:
-        lines.append(
-            '💡 *Nhấn **✨ Tóm tắt**, **📖 Đọc bài**, **💬 Hỏi bài này** trên thẻ bên dưới, hoặc gõ **"Tóm tắt bài số 1"**.*'
-        )
+        lines.append(_CARD_TIP)
 
     return "\n\n".join(lines)
 
 
 @lru_cache(maxsize=1)
 def _load_summarizer():
-    """Nạp ViT5 khi cần, tránh nạp mô hình nếu không tóm tắt."""
+    """Nạp mô hình tóm tắt khi cần."""
     from processing.summarizer import summarize
 
     return summarize
@@ -650,12 +635,16 @@ def _search_sources(
     source: str | None = None,
     category: str | None = None,
     exclude_sources: list[str] | None = None,
+    limit: int = 10,
 ) -> list[dict[str, Any]]:
-    """Truy xuất kết hợp FTS5 + PhoBERT/FAISS, gom chunk thành bài báo."""
+    """Truy xuất kết hợp từ khóa và ngữ nghĩa, gom thành danh sách bài báo."""
     cleaned_question = _strip_source_mentions(question) if (source or exclude_sources) else question
+    safe_limit = max(1, int(limit))
+    top_k = max(10, safe_limit * 2)
+    candidate_k = max(50, top_k * 4)
     kwargs: dict[str, Any] = {
-        "candidate_k": 50,
-        "top_k": 10,
+        "candidate_k": candidate_k,
+        "top_k": top_k,
         "max_chunks_per_article": 2,
     }
     if source is not None:
@@ -697,7 +686,7 @@ def _search_sources(
 
 
 def _find_source_with_body(sources: list[dict[str, Any]]):
-    """Tìm nguồn có toàn văn (hoặc sapo dự phòng) trong SQLite, ưu tiên điểm cao."""
+    """Tìm nguồn có toàn văn (hoặc sapo dự phòng), ưu tiên điểm cao."""
     ranked = _rank_sources(sources)
     sapo_fallback: tuple[dict[str, Any], dict[str, Any]] | None = None
     for source in ranked:
@@ -715,7 +704,7 @@ def _find_source_with_body(sources: list[dict[str, Any]]):
 
 
 def _format_search_results(sources: list[dict[str, Any]], concise: bool = False) -> str:
-    """Tạo danh sách kết quả tìm kiếm, không gọi LLM."""
+    """Tạo danh sách kết quả tìm kiếm, không gọi mô hình sinh câu trả lời."""
     ranked = _rank_sources(sources)
     if not ranked:
         return (
@@ -724,10 +713,7 @@ def _format_search_results(sources: list[dict[str, Any]], concise: bool = False)
         )
 
     if concise:
-        return (
-            f"## Tìm thấy {len(ranked)} bài báo liên quan\n\n"
-            '💡 *Nhấn **✨ Tóm tắt**, **📖 Đọc bài**, **💬 Hỏi bài này** trên thẻ bên dưới, hoặc gõ **"Tóm tắt bài số 1"**.*'
-        )
+        return f"## Tìm thấy {len(ranked)} bài báo liên quan\n\n{_CARD_TIP}"
 
     lines = [f"Tôi tìm thấy {len(ranked)} bài báo liên quan:"]
     for i, source in enumerate(ranked, start=1):
@@ -735,6 +721,30 @@ def _format_search_results(sources: list[dict[str, Any]], concise: bool = False)
         newspaper = source.get("source") or "Không rõ nguồn"
         url = source.get("url") or ""
         lines.append(f"{i}. **{title}** — {newspaper}")
+        if url.startswith(("https://", "http://")):
+            lines.append(f"   {url}")
+    return "\n\n".join(lines)
+
+
+def _format_recommendation_results(
+    heading: str,
+    articles: list[dict[str, Any]],
+    *,
+    concise: bool = False,
+) -> str:
+    if not articles:
+        return "Hiện chưa có bài viết phù hợp để gợi ý thêm."
+    if concise:
+        return f"## {heading}\n\n{_CARD_TIP}"
+    lines = [f"## {heading}"]
+    for i, article in enumerate(articles, start=1):
+        title = article.get("title") or "Không có tiêu đề"
+        newspaper = article.get("source") or "Không rõ nguồn"
+        published = article.get("published_at_display") or article.get("published_at") or ""
+        url = article.get("url") or ""
+        lines.append(f"{i}. **{title}** — {newspaper}")
+        if published:
+            lines.append(f"   Ngày đăng: {published}")
         if url.startswith(("https://", "http://")):
             lines.append(f"   {url}")
     return "\n\n".join(lines)
@@ -756,20 +766,19 @@ def _empty_retrieval_message(intent: str) -> str:
 
 def _format_latest_news(
     articles: list[dict[str, Any]],
-    total_count: int,
     dated_count: int,
     concise: bool = False,
 ) -> str:
-    """Định dạng danh sách tin mới nhất và nêu rõ độ phủ dữ liệu ngày đăng."""
+    """Định dạng danh sách tin mới nhất."""
     if not articles:
         if dated_count == 0:
             return (
-                "Hiện chưa có bài báo nào có ngày đăng trong cơ sở dữ liệu. "
+                "Hiện chưa có bài báo nào có ngày đăng trong dữ liệu hiện tại. "
                 "Tôi chưa thể tạo danh sách tin mới nhất."
             )
         return "Tôi chưa tìm được bài báo có ngày đăng để hiển thị."
 
-    lines = [f"## {len(articles)} bài báo mới nhất theo ngày đăng đã lưu"]
+    lines = [f"## {len(articles)} bài báo mới nhất"]
     if not concise:
         for i, article in enumerate(articles, start=1):
             title = article.get("title") or "Không có tiêu đề"
@@ -781,25 +790,17 @@ def _format_latest_news(
             )
             url = article.get("url") or ""
             lines.append(f"{i}. **{title}** — {newspaper}")
-            lines.append(f"   Ngày đăng theo dữ liệu lưu: {published}")
+            lines.append(f"   Ngày đăng: {published}")
             if url.startswith(("https://", "http://")):
                 lines.append(f"   {url}")
 
-    if dated_count < total_count:
-        lines.append(
-            f"\n**Lưu ý:** hiện mới có ngày đăng cho {dated_count:,}/{total_count:,} bài báo. "
-            "Danh sách trên là các bài mới nhất trong số bài đã có ngày đăng, "
-            "chưa thể bảo đảm là mới nhất trong toàn bộ dữ liệu."
-        )
     if concise:
-        lines.append(
-            '💡 *Nhấn **✨ Tóm tắt**, **📖 Đọc bài**, **💬 Hỏi bài này** trên thẻ bên dưới, hoặc gõ **"Tóm tắt bài số 1"**.*'
-        )
+        lines.append(_CARD_TIP)
     return "\n\n".join(lines)
 
 
 def _articles_to_sources(articles: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Build UI-safe source dicts (without chunk text blobs) for retrieved RAG articles."""
+    """Build UI-safe source dicts (without chunk text blobs) for retrieved articles."""
     return [
         {
             "source_number": i,
@@ -852,11 +853,54 @@ def _with_note(outcome: dict[str, Any], note: str) -> dict[str, Any]:
     return outcome
 
 
-def _article_context(target: dict[str, Any], content: dict[str, Any] | None) -> dict[str, Any] | None:
+_QA_CHUNK_SIZE = 220
+_QA_CHUNK_OVERLAP = 40
+
+
+def _select_top_chunks(
+    body_text: str,
+    question: str,
+    *,
+    parsed: ParsedTurn | None = None,
+    chunk_size: int = _QA_CHUNK_SIZE,
+    overlap: int = _QA_CHUNK_OVERLAP,
+    top_n: int = 3,
+) -> list[str]:
+    """Split a long body and keep the top ``top_n`` chunks in article order."""
+    words = (body_text or "").split()
+    if len(words) <= 350:
+        return [body_text] if body_text.strip() else []
+
+    raw_chunks = split_text(body_text, chunk_size=chunk_size, overlap=overlap)
+    if len(raw_chunks) <= top_n:
+        return raw_chunks
+
+    keywords = _extract_query_keywords(question)
+    if not keywords and parsed is not None:
+        keywords = list(parsed.topic_words)
+    if not keywords:
+        return raw_chunks[:top_n]
+
+    exact = parsed.exact_accents if parsed is not None else None
+    scored: list[tuple[int, int, int]] = []
+    for idx, chunk in enumerate(raw_chunks):
+        hits = len(matched_keywords(keywords, chunk, exact=exact))
+        scored.append((hits, -idx, idx))
+
+    top_indices = sorted(item[2] for item in sorted(scored, reverse=True)[:top_n])
+    return [raw_chunks[idx] for idx in top_indices]
+
+
+def _article_context(
+    target: dict[str, Any],
+    content: dict[str, Any] | None,
+    *,
+    texts: list[str] | None = None,
+) -> dict[str, Any] | None:
     """Article in the form the RAG prompt expects, with its publication details."""
     content = content or {}
     body = (content.get("body") or "").strip() or (content.get("sapo") or target.get("sapo") or "").strip()
-    if not body:
+    if not body and not texts:
         return None
     return {
         "article_id": target.get("article_id") or content.get("article_id"),
@@ -868,46 +912,25 @@ def _article_context(target: dict[str, Any], content: dict[str, Any] | None) -> 
         "published_at": content.get("published_at") or target.get("published_at", ""),
         "published_at_display": content.get("published_at_display")
         or target.get("published_at_display", ""),
-        "texts": [body],
+        "texts": list(texts) if texts is not None else [body],
     }
 
 
 def _limit_sentences(text: str, max_sentences: int | None) -> str:
     if not max_sentences:
         return text
-    from processing.sentences import split_sentences
-
     sentences = split_sentences(text)
     return " ".join(sentences[:max_sentences]) if sentences else text
 
 
-def _checked_summary(summary: str | None, body: str, max_sentences: int | None) -> tuple[str, str]:
-    """Keep summary sentences that the article's own sentences support; respect the length.
-
-    Each clause of a summary sentence must be supported by one sentence of the
-    article (or two in a row), with its numbers, names and their pairing intact.
-    If no sentence survives, the article's opening sentences are used instead.
-    Returns (summary, note for the reader).
-    """
-    from processing.fact_check import split_sentences_keep
-
-    kept_sentences: list[str] = []
-    dropped = 0
-    for sentence in split_sentences_keep((summary or "").strip()):
-        if supported_by_text(sentence, body):
-            kept_sentences.append(sentence.strip())
-        else:
-            dropped += 1
-    kept = " ".join(kept_sentences)
-    note = ""
-    if dropped and kept:
-        note = f"\n\n*(Đã lược {dropped} câu có tên hoặc số liệu không có trong bài.)*"
-    if not kept.strip() and (summary or "").strip():
+def _format_summary(summary: str | None, body: str, max_sentences: int | None) -> str:
+    """Clean a generated summary, falling back to opening sentences if empty."""
+    text = (summary or "").strip()
+    if not text and body.strip():
         from processing.summarizers.extractive import LeadSummarizer
 
-        kept = LeadSummarizer(num_sentences=max_sentences or 2).summarize(body)
-        note = "\n\n*(Bản tóm tắt tự động có thông tin không khớp với bài nên đã dùng các câu mở đầu của bài.)*"
-    return _limit_sentences(kept.strip(), max_sentences), note
+        text = LeadSummarizer(num_sentences=max_sentences or 2).summarize(body)
+    return _limit_sentences(text.strip(), max_sentences) if text else ""
 
 
 def _article_text(article: dict[str, Any], content: dict[str, Any] | None) -> str:
@@ -921,51 +944,8 @@ def _article_text(article: dict[str, Any], content: dict[str, Any] | None) -> st
     )
 
 
-def _stays_on_article(
-    question: str,
-    parsed: ParsedTurn,
-    article: dict[str, Any],
-    content: dict[str, Any] | None = None,
-) -> bool:
-    """Is a question asked while an article is open about that article?
-
-    Every topic word must be in the article, with three exceptions that an article
-    words differently or that the user brings to be checked: verbs and role-change
-    phrases ("chia tay" where the article says "thay", "rời ghế"), question nouns
-    ("con số"), and, in a yes-or-no question whose subject is in the article, the
-    names of the claim ("Tuần lễ Số được tổ chức ở Huế?"). A missing noun, adjective
-    or name is a new subject: "Vì sao giá vàng tăng?" is not about a fuel-price
-    article, "Messi có đoạt Quả Bóng Vàng không?" not about the Kane profile.
-    """
-    text = _article_text(article, content)
-    exact = parsed.exact_accents
-    missing = [word for word in parsed.topic_words if not matched_keywords([word], text, exact=exact)]
-    if not missing:
-        return True
-    role_words: set[str] = set()
-    for phrase in matched_keywords(list(ROLE_VERBS), question, exact=exact):
-        role_words.update(phrase.split())
-    claim_subject = parsed.yes_no and subject_in(parsed, text)
-    manner = _manner_words(parsed)
-    for word in missing:
-        if word in parsed.predicate_words or lexicon.is_one_of(word, lexicon.QUESTION_NOUNS, exact):
-            continue
-        if word in manner:
-            continue  # "biết chính xác": how something is asked, not what about
-        if set(word.split()) <= role_words:
-            continue
-        if claim_subject and word in parsed.entity_words:
-            continue
-        return False
-    return True
-
-
 def _manner_words(parsed: ParsedTurn) -> set[str]:
-    """Adjectives that modify a verb or the question ("biết chính xác"), not a noun.
-
-    An adjective right after a noun belongs to the subject ("giá vàng" is not "giá"),
-    so a question about gold prices still leaves a fuel-price article.
-    """
+    """Adjectives that modify a verb or the question ("biết chính xác"), not a noun."""
     manner: set[str] = set()
     for index, (word, tag) in enumerate(zip(parsed.words, parsed.tags)):
         if tag.startswith("A") and (index == 0 or not parsed.tags[index - 1].startswith("N")):
@@ -973,25 +953,122 @@ def _manner_words(parsed: ParsedTurn) -> set[str]:
     return manner
 
 
-def _premise_outcome(
+def _stays_on_article(
+    parsed: ParsedTurn,
+    article: dict[str, Any],
+    content: dict[str, Any] | None = None,
+) -> bool:
+    """Is a question asked while an article is open still about that article?
+
+    If the question introduces new proper names (``parsed.entity_words``) not present
+    in the article, return False so the assistant leaves the open/pinned article
+    and searches the corpus instead of answering from the wrong article.
+    """
+    text = _article_text(article, content)
+    exact = parsed.exact_accents
+
+    for entity in parsed.entity_words:
+        if not matched_keywords([entity], text, exact=exact):
+            return False
+
+    if parsed.relative == "current" or parsed.refers_back:
+        return True
+
+    missing = [word for word in parsed.topic_words if not matched_keywords([word], text, exact=exact)]
+    if not missing:
+        return True
+
+    manner = _manner_words(parsed)
+    for word in missing:
+        if word in parsed.predicate_words:
+            continue
+        if word in parsed.frame_words or lexicon.is_one_of(word, lexicon.QUESTION_NOUNS, exact):
+            continue
+        if word in manner:
+            continue
+        return False
+    return True
+
+
+_CURRENCY_EVIDENCE_RE = re.compile(
+    r"(?:\d[\d.,]*\s*(?:tỷ|triệu|nghìn|ngàn|đồng|usd|đô|euro)|"
+    r"(?:tỷ|triệu|nghìn|ngàn)\s+đồng)",
+    re.IGNORECASE,
+)
+_NUMERIC_EVIDENCE_RE = re.compile(r"\d|%")
+
+
+def _quote_matching_sentences(
     question: str,
-    parsed: ParsedTurn | None,
-    selected: dict[str, Any],
-    content: dict[str, Any] | None,
     body_text: str,
-) -> dict[str, Any] | None:
-    """Answered from the article without the model: a yes-or-no claim it does not
-    confirm, or an "A hay B" question it answers with only one option's words."""
-    if parsed is None:
+    *,
+    parsed: ParsedTurn | None = None,
+    limit: int = 2,
+) -> str | None:
+    """Return matching sentences quoted directly from ``body_text``."""
+    sentences = split_sentences(body_text)
+    if not sentences:
         return None
-    premise = check_premise(question, parsed, _article_text(selected, content), body_text)
-    if premise is not None and not premise.holds:
-        answer = premise_reply(premise, selected["title"])
-        return _outcome("question_answering", answer, [selected], selected_single=True)
-    choice = alternative_choice(question, parsed, body_text)
-    if choice is not None:
-        return _outcome("question_answering", alternative_reply(*choice), [selected], selected_single=True)
-    return None
+
+    exact = parsed.exact_accents if parsed is not None else None
+    raw_keywords = _extract_query_keywords(question)
+    if not raw_keywords and parsed is not None:
+        raw_keywords = list(parsed.topic_words)
+    keywords = [
+        word
+        for word in raw_keywords
+        if not lexicon.is_one_of(word, lexicon.REQUEST_WORDS, exact)
+        and not lexicon.is_one_of(word, lexicon.QUOTE_WORDS, exact)
+    ]
+
+    normalized = f" {_normalize_label(question)} "
+    asks_money = any(
+        cue in normalized
+        for cue in (
+            " so tien ",
+            " tien ",
+            " kinh phi ",
+            " chi phi ",
+            " tai tro ",
+            " gia tri ",
+            " ngan sach ",
+            " von ",
+            " gia ",
+        )
+    )
+    asks_number = asks_money or any(
+        cue in normalized
+        for cue in (" so lieu ", " con so ", " ty le ", " phan tram ", " bao nhieu ")
+    )
+
+    scored: list[tuple[int, int, str]] = []
+    if keywords:
+        for idx, sentence in enumerate(sentences):
+            hits = len(matched_keywords(keywords, sentence, exact=exact))
+            if hits > 0:
+                if asks_money and _CURRENCY_EVIDENCE_RE.search(sentence):
+                    hits += 2
+                elif asks_number and _NUMERIC_EVIDENCE_RE.search(sentence):
+                    hits += 1
+                scored.append((hits, -idx, sentence))
+    elif asks_money:
+        for idx, sentence in enumerate(sentences):
+            if _CURRENCY_EVIDENCE_RE.search(sentence):
+                scored.append((2, -idx, sentence))
+        if not scored:
+            for idx, sentence in enumerate(sentences):
+                if _NUMERIC_EVIDENCE_RE.search(sentence):
+                    scored.append((1, -idx, sentence))
+    elif asks_number:
+        for idx, sentence in enumerate(sentences):
+            if _NUMERIC_EVIDENCE_RE.search(sentence):
+                scored.append((1, -idx, sentence))
+
+    if not scored:
+        return None
+    scored.sort(reverse=True)
+    chosen = [item[2].strip() for item in scored[:limit]]
+    return "\n\n".join(f"> {sentence} [Nguồn 1]" for sentence in chosen)
 
 
 def _handle_target_article(
@@ -1004,34 +1081,16 @@ def _handle_target_article(
     preloaded_content: dict[str, Any] | None = None,
     stream_qa: bool = False,
     parsed: ParsedTurn | None = None,
-    prior: list[str] | None = None,
+    chat_history: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
-    """Summarize, read or answer a question about one resolved article.
-
-    ``action`` is "summary", "detail" or "qa"; without it the request wording decides.
-    With ``parsed``, the claim of a yes-or-no question is checked against the
-    article before the model answers. Questions are answered from the article's
-    selected passages; ``prior`` are the passages of the previous answer.
-    """
+    """Summarize, classify, read, quote, or answer a question about one resolved article."""
     content = preloaded_content or get_article_content(
         article_id=target.get("article_id"),
         url=target.get("url"),
     )
     raw_body = ((content or {}).get("body") or "").strip()
     raw_sapo = ((content or {}).get("sapo") or target.get("sapo") or "").strip()
-
     body_text = raw_body or raw_sapo
-    sapo_only_note = ""
-    if not raw_body and raw_sapo:
-        sapo_only_note = "\n\n*(Lưu ý: bài báo chỉ có phần mở đầu trong cơ sở dữ liệu)*"
-
-    if not body_text:
-        return _outcome(
-            intent,
-            "Không tìm thấy toàn văn của bài báo được chọn trong database.",
-            [target],
-            selected_single=True,
-        )
 
     selected = dict(target)
     selected["title"] = (content or {}).get("title") or target.get("title") or "Bài báo"
@@ -1041,29 +1100,68 @@ def _handle_target_article(
     selected.setdefault("published_at_display", (content or {}).get("published_at_display", ""))
 
     if action is None:
-        wants_summary, wants_detail = _wants_summary_or_detail(question, intent)
-        action = "summary" if wants_summary else "detail" if wants_detail else "qa"
+        if _wants_classification(question, intent):
+            action = "classify"
+        elif _asks_for_quote(question):
+            action = "quote"
+        else:
+            wants_summary, wants_detail = _wants_summary_or_detail(question, intent)
+            action = "summary" if wants_summary else "detail" if wants_detail else "qa"
+
+    if action == "classify":
+        if not (selected["title"] or raw_sapo or raw_body):
+            return _outcome(
+                "text_classification",
+                "Bài báo chưa có đủ nội dung để phân loại chuyên mục.",
+                [selected],
+                selected_single=True,
+            )
+        from nlp.text_classifier import predict_category
+
+        result = predict_category(
+            title=selected.get("title", ""),
+            sapo=raw_sapo,
+            body=raw_body,
+        )
+        cat_slug = str(result.get("category") or "")
+        cat_display = str(
+            result.get("category_display") or CATEGORY_DISPLAY.get(cat_slug, cat_slug)
+        )
+        confidence = float(result.get("confidence") or 0.0) * 100
+        answer = (
+            f"Bài báo **{selected['title']}** thuộc chuyên mục **{cat_display}** "
+            f"(độ tin cậy {confidence:.1f}%)."
+        )
+        return _outcome("text_classification", answer, [selected], selected_single=True)
+
+    sapo_only_note = ""
+    if not raw_body and raw_sapo:
+        sapo_only_note = "\n\n*(Lưu ý: bài báo chỉ có phần mở đầu)*"
+
+    if not body_text:
+        return _outcome(
+            intent,
+            "Không tìm thấy toàn văn của bài báo được chọn.",
+            [target],
+            selected_single=True,
+        )
 
     if action == "summary":
-        summary, check_note = _checked_summary(
+        summary = _format_summary(
             _summarize_with_optional_id(body_text, article_id=selected.get("article_id")),
             body_text,
             max_sentences,
         )
         if not summary:
-            answer = "Mô hình ViT5 chưa tạo được bản tóm tắt."
+            answer = "Hiện chưa thể tạo bản tóm tắt cho bài báo này."
         else:
-            answer = f"## Tóm tắt: {selected['title']}\n\n{summary}{check_note}{sapo_only_note}"
+            answer = f"## Tóm tắt: {selected['title']}\n\n{summary}{sapo_only_note}"
         return _outcome("summarization", answer, [selected], selected_single=True)
 
     if action == "quote":
-        # The sentences that match the request, quoted with their citation.
-        context = _article_context(selected, content) or {**selected, "texts": [body_text]}
-        evidence = select_evidence(question, [context], parsed=parsed, prior=prior)
-        answer = evidence.extractive_reply()
-        outcome = _outcome("question_answering", answer, [selected], selected_single=True)
-        outcome["evidence"] = evidence.ids
-        return outcome
+        quoted = _quote_matching_sentences(question, body_text, parsed=parsed)
+        if quoted:
+            return _outcome("question_answering", quoted, [selected], selected_single=True)
 
     if action == "detail":
         return _outcome(
@@ -1073,80 +1171,79 @@ def _handle_target_article(
             selected_single=True,
         )
 
-    premise = _premise_outcome(question, parsed, selected, content, body_text)
-    if premise is not None:
-        return premise
-    article_ctx = _article_context(selected, content) or {
+    selected_chunks = _select_top_chunks(
+        body_text,
+        question,
+        parsed=parsed,
+        top_n=3,
+    )
+    article_ctx = _article_context(selected, content, texts=selected_chunks) or {
         "article_id": selected.get("article_id"),
         "title": selected["title"],
         "sapo": raw_sapo,
         "source": selected.get("source", ""),
+        "category": selected.get("category", ""),
         "url": selected.get("url", ""),
-        "texts": [body_text],
+        "published_at": selected.get("published_at", ""),
+        "published_at_display": selected.get("published_at_display", ""),
+        "texts": selected_chunks,
     }
-    evidence = select_evidence(question, [article_ctx], parsed=parsed, prior=prior)
-    return _evidence_outcome(question, evidence, stream_qa=stream_qa, selected=selected)
+    if stream_qa:
+        return {
+            "kind": "qa_stream",
+            "intent": "question_answering",
+            "stream": stream_answer(question, [article_ctx], chat_history=chat_history),
+            "sources": [selected],
+            "selected_single": True,
+            "is_list": False,
+        }
+
+    answer = generate_answer(question, [article_ctx], chat_history=chat_history)
+    return _outcome("question_answering", answer, [selected], selected_single=True)
 
 
-def _evidence_outcome(
+def _bound_contexts(
+    contexts: list[dict[str, Any]],
     question: str,
-    evidence: Evidence,
     *,
-    stream_qa: bool,
-    selected: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """The answer from selected passages: decided by them, or written by Qwen and checked.
-
-    ``selected`` is the open article when the question is about it alone; its
-    card stays the source even when no passage answers.
-    """
-    sources = [selected] if selected is not None else _articles_to_sources(evidence.articles)
-    single = selected is not None
-    decided: str | None = None
-    if not evidence.articles:
-        answer = (
-            "Bài viết không có câu nào trả lời trực tiếp câu hỏi này."
-            if single
-            else "Tôi không tìm thấy câu nào trong các bài báo tìm được trả lời câu hỏi này."
-        )
-        outcome = _outcome("question_answering", answer, sources if single else [], selected_single=single)
-    else:
-        decided = evidence.extractive_reply() if evidence.weak else evidence.partial_reply()
-        if decided is None and evidence.need.yes_no:
-            # Yes or no is answered by the article's sentences, not by a bare "Có".
-            decided = evidence.extractive_reply()
-        if decided is not None:
-            outcome = _outcome("question_answering", decided, sources, selected_single=single)
-        elif stream_qa:
-            outcome = {
-                "kind": "qa_stream",
-                "intent": "question_answering",
-                "stream": stream_answer(question, evidence.articles, evidence=evidence),
-                "sources": sources,
-                "selected_single": single,
-                "is_list": False,
-            }
-        else:
-            answer = generate_answer(question, evidence.articles, evidence=evidence)
-            outcome = _outcome("question_answering", answer, sources, selected_single=single)
-    # The passages the reply uses; for a streamed answer the list fills as it is checked.
-    if decided is not None and not evidence.cited:
-        evidence.cited.extend(evidence.ids)
-    outcome["evidence"] = evidence.cited
-    outcome["evidence_offered"] = evidence.ids
-    if evidence.positions:
-        outcome["list_positions"] = list(evidence.positions)
-    return outcome
+    parsed: ParsedTurn | None = None,
+) -> list[dict[str, Any]]:
+    """Ensure every article passed to the LLM has bounded chunk texts."""
+    bounded: list[dict[str, Any]] = []
+    for ctx in contexts:
+        item = dict(ctx)
+        existing_texts = [str(t).strip() for t in (item.get("texts") or []) if str(t).strip()]
+        if not existing_texts:
+            body = (item.get("body") or "").strip() or (item.get("sapo") or "").strip()
+            existing_texts = _select_top_chunks(
+                body, question, parsed=parsed, top_n=3
+            )
+        elif len(existing_texts) == 1 and len(existing_texts[0].split()) > 350:
+            existing_texts = _select_top_chunks(
+                existing_texts[0], question, parsed=parsed, top_n=3
+            )
+        item["texts"] = existing_texts
+        bounded.append(item)
+    return bounded
 
 
-def _with_full_text(articles: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Retrieved articles with their whole text, so passages keep their place in the article."""
+def _with_full_text(articles: list[dict[str, Any]], question: str = "", parsed: ParsedTurn | None = None) -> list[dict[str, Any]]:
+    """Hydrate retrieved articles while preserving retrieved chunk texts when available."""
     out: list[dict[str, Any]] = []
     for item in articles:
+        existing_texts = [str(t).strip() for t in (item.get("texts") or []) if str(t).strip()]
+        if existing_texts:
+            out.append(dict(item))
+            continue
         content = get_article_content(article_id=item.get("article_id"), url=item.get("url"))
-        context = _article_context(item, content)
+        if content is None:
+            out.append(dict(item))
+            continue
+        body = (content.get("body") or "").strip() or (content.get("sapo") or item.get("sapo") or "").strip()
+        texts = _select_top_chunks(body, question, parsed=parsed, top_n=2)
+        context = _article_context(item, content, texts=texts)
         if context is None:
-            out.append(item)
+            out.append(dict(item))
             continue
         context["similarity"] = item.get("similarity", 0.0)
         out.append(context)
@@ -1160,25 +1257,54 @@ def _answer_from_articles(
     stream_qa: bool,
     list_positions: list[int] | None = None,
     parsed: ParsedTurn | None = None,
-    prior: list[str] | None = None,
-    carried_words: list[str] | None = None,
+    chat_history: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
-    """Grounded answer over several articles (archive questions, follow-ups, comparisons).
+    """Answer a question over one or more resolved/retrieved articles."""
+    if not contexts:
+        return _outcome(
+            "question_answering",
+            "Tôi chưa tìm thấy bài báo phù hợp để trả lời câu hỏi này.",
+        )
 
-    With ``list_positions`` (articles the user named by number) the user's order is
-    kept, each article answers from its own passages and is labelled with its list
-    number, and every one of them is represented. Otherwise the newest article
-    comes first and articles without a matching passage are left out.
-    """
     if not list_positions:
         contexts = _order_by_date(contexts)
-    evidence = select_evidence(
-        question, contexts, parsed=parsed, prior=prior,
-        positions=list_positions, keep_every_article=bool(list_positions), carried_words=carried_words,
-    )
-    outcome = _evidence_outcome(question, evidence, stream_qa=stream_qa)
-    if evidence.positions and len(evidence.positions) > 1:
-        outcome["compared"] = list(zip(evidence.positions, evidence.articles))
+
+    bounded = _bound_contexts(contexts, question, parsed=parsed)
+    sources = _articles_to_sources(bounded)
+    single = len(sources) == 1 and not list_positions
+
+    if stream_qa:
+        outcome: dict[str, Any] = {
+            "kind": "qa_stream",
+            "intent": "question_answering",
+            "stream": stream_answer(
+                question,
+                bounded,
+                chat_history=chat_history,
+                list_positions=list_positions,
+            ),
+            "sources": sources,
+            "selected_single": single,
+            "is_list": False,
+        }
+    else:
+        answer = generate_answer(
+            question,
+            bounded,
+            chat_history=chat_history,
+            list_positions=list_positions,
+        )
+        outcome = _outcome(
+            "question_answering",
+            answer,
+            sources,
+            selected_single=single,
+        )
+
+    if list_positions:
+        outcome["list_positions"] = list(list_positions)
+        if len(list_positions) > 1:
+            outcome["compared"] = list(zip(list_positions, bounded))
     return outcome
 
 
@@ -1229,13 +1355,13 @@ def _resolve_targets(
         if last_was_answer and state.last.sources:
             cited = _cited_articles(state)
             if len(cited) == 1:
-                return cited, "", None  # "bài vừa dẫn": the article the answer came from
+                return cited, "", None
             if len(cited) > 1 and not parsed.is_question:
                 choices = "; ".join(f"{i}. {a.get('title', '')}" for i, a in enumerate(cited, start=1))
                 return [], "", f"Câu trả lời vừa rồi dẫn từ {len(cited)} bài: {choices}. Bạn muốn nói bài nào?"
         if items and not last_was_answer:
             return [items[0]], "", None
-        return [], "", None  # the caller decides: follow-up question or "nothing selected"
+        return [], "", None
 
     if not items:
         return [], "", _NO_LIST_MESSAGE
@@ -1257,11 +1383,7 @@ def _resolve_targets(
 
 
 def _remaining_article(state: ConversationState) -> tuple[list[dict[str, Any]], str, str | None]:
-    """"Bài còn lại": of the articles last compared, the one the previous answer did not name.
-
-    After "bài nào nói về 60.000 người?" named article 9 of the pair 8 and 9, the
-    remaining article is 8. When that does not leave exactly one, the user is asked.
-    """
+    """"Bài còn lại": of the articles last compared, the one the previous answer did not name."""
     last = state.last
     compared = list(last.compared) if last else []
     if len(compared) >= 2:
@@ -1275,23 +1397,15 @@ def _remaining_article(state: ConversationState) -> tuple[list[dict[str, Any]], 
 
 
 def _cited_articles(state: ConversationState) -> list[dict[str, Any]]:
-    """Articles of the previous answer that its passages came from, in order."""
+    """Articles referenced by the previous answer, in order."""
     last = state.last
     if last is None:
         return []
-    keys = [pid.rsplit("#", 1)[0] for pid in last.evidence]
-    from rag.evidence import article_key
-
-    cited = [s for s in last.sources if article_key(s) in keys]
-    return cited or list(last.sources)
+    return list(last.sources)
 
 
 def _targets_cover_topic(targets: list[dict[str, Any]], parsed: ParsedTurn) -> bool:
-    """A number like "lần thứ 8" only points to an item when that item is about the question.
-
-    Only names can rule an item out ("Messi … lần thứ 4"); common nouns such as
-    "ban đầu" in "bài số 9 trong danh sách ban đầu" describe the list, not the article.
-    """
+    """A number like "lần thứ 8" only points to an item when that item is about the question."""
     if not parsed.entity_words:
         return True
     for target in targets:
@@ -1312,6 +1426,8 @@ def _asks_for_quote(question: str) -> bool:
 
 
 def _target_action(question: str, parsed: ParsedTurn, intent: str) -> str:
+    if _wants_classification(question, intent):
+        return "classify"
     if _asks_for_quote(question):
         return "quote"
     wants_summary, wants_detail = _wants_summary_or_detail(question, "")
@@ -1349,11 +1465,7 @@ def _date_note(request: ListRequest) -> tuple[ListRequest, str]:
 
 
 def _run_list_request(request: ListRequest, *, concise_list: bool) -> dict[str, Any]:
-    """Produce a list of articles for a latest / topic / category / keyword request.
-
-    Dates and excluded publishers are applied in the database query. Articles in
-    ``request.skip`` (already shown) are left out, so "ba bài khác" gives new ones.
-    """
+    """Produce a list of articles for a latest / topic / category / keyword request."""
     request, note = _date_note(request)
     limit = request.count or 10
     skip = set(request.skip)
@@ -1380,16 +1492,14 @@ def _run_list_request(request: ListRequest, *, concise_list: bool) -> dict[str, 
         or dated_category
         or (request.action in {"latest_topic", "search"} and not words)
     ):
-        articles, total_count, dated_count = _get_latest_news(
+        articles, _total_count, dated_count = _get_latest_news(
             limit=fetch,
             **filters("source", "category", "published_from", "published_to", "exclude_sources"),
         )
         articles = unseen(articles)
-        answer = _format_latest_news(articles, total_count, dated_count, concise=concise_list)
+        answer = _format_latest_news(articles, dated_count, concise=concise_list)
         return _with_note(_outcome("latest_news", answer, articles, is_list=True), note)
 
-    # A dated keyword search uses the dated topic query: every match in the period,
-    # not only the best-ranked ones that happen to fall in it.
     if request.action == "latest_topic" or (request.action == "search" and request.date_from is not None):
         articles, total_count, dated_count = _search_latest_topic_articles(
             words,
@@ -1410,7 +1520,10 @@ def _run_list_request(request: ListRequest, *, concise_list: bool) -> dict[str, 
         return _with_note(_outcome("topic_search", answer, articles, is_list=True), note)
 
     query = request.question or " ".join(words)
-    sources = unseen(_search_sources(query, **filters("source", "category", "exclude_sources")))
+    search_kwargs = filters("source", "category", "exclude_sources")
+    if request.count is not None or request.skip:
+        search_kwargs["limit"] = fetch
+    sources = unseen(_search_sources(query, **search_kwargs))
     return _with_note(
         _outcome("semantic_search", _format_search_results(sources, concise=concise_list), sources, is_list=True),
         note,
@@ -1431,64 +1544,86 @@ def _within_compared(
     compared: list[tuple[int, dict[str, Any]]],
     *,
     stream_qa: bool,
+    chat_history: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
-    """A question about the articles just compared ("bài nào nói về 60.000 nhân viên?").
-
-    The articles that contain every name, number and noun of the question are named,
-    with the sentence that says it; when the question asks "bài nào", the others are
-    left out. Other questions are answered from the pair, each article on its own.
-    """
-    from rag.evidence import question_need
-
+    """A question about the articles just compared ("bài nào nói về 60.000 nhân viên?")."""
     contexts: list[tuple[int, dict[str, Any]]] = []
     for position, article in compared:
         content = get_article_content(article_id=article.get("article_id"), url=article.get("url"))
-        context = _article_context(article, content)
+        body = ((content or {}).get("body") or "").strip() or ((content or {}).get("sapo") or article.get("sapo") or "").strip()
+        chunks = _select_top_chunks(body, question, parsed=parsed, top_n=3)
+        context = _article_context(article, content, texts=chunks)
         if context is not None:
+            context["_full_text"] = " ".join(
+                str(v or "") for v in (context["title"], context["sapo"], body)
+            )
             contexts.append((position, context))
-    need = question_need(question, parsed)
+
     anchors = [
-        word for word, weight in need.keywords.items()
-        if weight >= 2.0 and not lexicon.is_one_of(word, lexicon.REQUEST_WORDS)
+        word for word in dict.fromkeys([*parsed.topic_nouns, *parsed.entity_words])
+        if not lexicon.is_one_of(word, lexicon.REQUEST_WORDS)
+        and not lexicon.is_one_of(word, lexicon.QUESTION_NOUNS)
     ]
+    for word, tag in zip(parsed.words, parsed.tags):
+        if tag == "M" or word.isdigit():
+            if word not in anchors:
+                anchors.append(word)
+
     asks_which = bool(re.search(r"(?<![\wÀ-ỹ])bài nào(?![\wÀ-ỹ])", accented_lower(question)))
     if asks_which and anchors:
         matching = [
-            (position, ctx) for position, ctx in contexts
-            if len(matched_keywords(anchors, " ".join([ctx["title"], ctx["sapo"], *ctx["texts"]]),
-                                    exact=parsed.exact_accents)) == len(set(anchors))
+            (position, ctx)
+            for position, ctx in contexts
+            if len(matched_keywords(anchors, ctx["_full_text"], exact=parsed.exact_accents)) == len(set(anchors))
         ]
         if not matching:
             names = ", ".join(f"bài {position}" for position, _ in contexts)
+            clean_sources = [{k: v for k, v in ctx.items() if k != "_full_text"} for _, ctx in contexts]
             outcome = _outcome(
                 "question_answering",
                 f"Không bài nào trong các bài vừa so sánh ({names}) nhắc tới {' '.join(anchors)}.",
-                [ctx for _, ctx in contexts],
+                clean_sources,
             )
             outcome["keeps_list"] = True
             outcome["list_positions"] = [position for position, _ in contexts]
-            outcome["compared"] = compared
+            outcome["compared"] = [(pos, {k: v for k, v in ctx.items() if k != "_full_text"}) for pos, ctx in contexts]
             return outcome
-        evidence = select_evidence(
-            question, [ctx for _, ctx in matching], parsed=parsed,
-            positions=[position for position, _ in matching], keep_every_article=True,
-        )
+
         lead = ", ".join(f"bài {position}" for position, _ in matching)
-        answer = f"Trong các bài vừa so sánh, {lead} nhắc tới điều này:\n\n" + evidence.quote(
-            evidence.best(limit=len(matching), per_article=1)
-        )
-        outcome = _outcome("question_answering", answer, evidence.articles)
-        outcome["evidence"] = evidence.cited
-        outcome["list_positions"] = list(evidence.positions or [])
+        snippets: list[str] = []
+        for position, ctx in matching:
+            quoted = _quote_matching_sentences(question, ctx["_full_text"], parsed=parsed, limit=1)
+            if quoted:
+                snippets.append(quoted.replace("[Nguồn 1]", f"[Bài {position}]"))
+        clean_matching = [{k: v for k, v in ctx.items() if k != "_full_text"} for _, ctx in matching]
+        if snippets:
+            answer = f"Trong các bài vừa so sánh, {lead} nhắc tới điều này:\n\n" + "\n\n".join(snippets)
+            outcome = _outcome("question_answering", answer, _articles_to_sources(clean_matching))
+        else:
+            outcome = _answer_from_articles(
+                question,
+                clean_matching,
+                stream_qa=stream_qa,
+                list_positions=[pos for pos, _ in matching],
+                parsed=parsed,
+                chat_history=chat_history,
+            )
+        outcome["list_positions"] = [pos for pos, _ in matching]
         outcome["keeps_list"] = True
-        outcome["compared"] = compared
+        outcome["compared"] = [(pos, {k: v for k, v in ctx.items() if k != "_full_text"}) for pos, ctx in contexts]
         return outcome
+
+    clean_contexts = [{k: v for k, v in ctx.items() if k != "_full_text"} for _, ctx in contexts]
     outcome = _answer_from_articles(
-        question, [ctx for _, ctx in contexts], stream_qa=stream_qa,
-        list_positions=[position for position, _ in contexts], parsed=parsed,
+        question,
+        clean_contexts,
+        stream_qa=stream_qa,
+        list_positions=[position for position, _ in contexts],
+        parsed=parsed,
+        chat_history=chat_history,
     )
     outcome["keeps_list"] = True
-    outcome["compared"] = compared
+    outcome["compared"] = list(zip([position for position, _ in contexts], clean_contexts))
     return outcome
 
 
@@ -1509,7 +1644,7 @@ def _narrow_current_list(
     if kept:
         answer = (
             f"## {len(kept)}/{len(state.items)} bài trong danh sách vừa rồi nhắc đến {words}\n\n"
-            '💡 *Nhấn **✨ Tóm tắt**, **📖 Đọc bài**, **💬 Hỏi bài này** trên thẻ bên dưới, hoặc gõ **"Tóm tắt bài số 1"**.*'
+            f"{_CARD_TIP}"
         )
         if not concise_list:
             answer = _format_search_results(kept, concise=False)
@@ -1517,7 +1652,7 @@ def _narrow_current_list(
     base = state.list_request or ListRequest(action="search")
     widened = replace(base, action="search", topic_words=list(parsed.topic_nouns), question=words)
     outcome = _run_list_request(widened, concise_list=concise_list)
-    return _with_note(outcome, f"*(Danh sách vừa rồi không có bài nào nhắc đến {words}; tìm thêm trong dữ liệu.)*\n\n")
+    return _with_note(outcome, f"*(Danh sách vừa rồi không có bài nào nhắc đến {words}; mở rộng tìm kiếm thêm.)*\n\n")
 
 
 # --- Questions ---------------------------------------------------------------------
@@ -1527,25 +1662,32 @@ def _narrow_current_list(
 _ACROSS_ARTICLES = ("cả hai", "cả ba", "mỗi bài", "hai bài", "các bài", "so sánh", "khác nhau", "giống nhau", "bài nào")
 
 
-def _carried_sources(question: str, parsed: ParsedTurn, state: ConversationState) -> list[tuple[int | None, dict[str, Any]]]:
-    """Articles of the previous answer that the question is still about, with their list numbers.
-
-    "Họ chiếm bao nhiêu phần trăm nhân lực của Microsoft?" after an answer from the
-    Microsoft article keeps that article: every subject word of the question is in
-    it. A name the article does not have is a new subject and starts a new search.
-    """
+def _carried_sources(
+    question: str,
+    parsed: ParsedTurn,
+    state: ConversationState,
+) -> list[tuple[int | None, dict[str, Any]]]:
+    """Articles of the previous answer that the question is still about, with their list numbers."""
     last = state.last
     if last is None or last.intent != "question_answering" or not last.sources:
         return []
     positions = list(last.positions or [])
     carried: list[tuple[int | None, dict[str, Any]]] = []
+    explicit = parsed.relative == "current" or parsed.refers_back
     for index, source in enumerate(last.sources[:5]):
         content = get_article_content(article_id=source.get("article_id"), url=source.get("url"))
-        context = _article_context(source, content)
+        body = ((content or {}).get("body") or "").strip() or ((content or {}).get("sapo") or source.get("sapo") or "").strip()
+        chunks = _select_top_chunks(body, question, parsed=parsed, top_n=3)
+        context = _article_context(source, content, texts=chunks)
         if context is None:
             continue
-        explicit = parsed.relative == "current" or parsed.refers_back
-        if explicit or _stays_on_article(question, parsed, source, content):
+        has_new_entity = any(
+            not matched_keywords([entity], _article_text(source, content), exact=parsed.exact_accents)
+            for entity in parsed.entity_words
+        )
+        if has_new_entity:
+            continue
+        if explicit or _stays_on_article(parsed, source, content):
             carried.append((positions[index] if index < len(positions) else None, context))
     return carried
 
@@ -1555,26 +1697,24 @@ def _follow_up_answer(
     parsed: ParsedTurn,
     state: ConversationState,
     *,
+    source: str | None = None,
+    category: str | None = None,
+    exclude_sources: list[str] | None = None,
     stream_qa: bool,
+    chat_history: list[dict[str, str]] | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
-    """Answer a question that continues the previous answer ("dự án này ở tỉnh nào?").
-
-    The previous answer's articles answer it, preferring the passages that answered
-    before. After a comparison, a question that could be about either article and
-    names neither is asked back. When the carried articles have nothing on the
-    question and nothing pointed back explicitly, the archive is searched again.
-    """
+    """Answer a question that continues the previous answer ("dự án này ở tỉnh nào?")."""
     last = state.last
     previous_words = list(last.topic_words) if last else []
     own_words = list(parsed.topic_words)
     note = f"*(Hiểu là câu hỏi tiếp theo về: {' '.join(previous_words)})*\n\n" if previous_words else ""
-    prior = list(last.evidence) if last else []
     explicit = parsed.relative == "current" or parsed.refers_back
 
     carried = _carried_sources(question, parsed, state)
     numbered = [(pos, ctx) for pos, ctx in carried if pos is not None]
     asks_across = any(
-        re.search(rf"(?<![\wÀ-ỹ]){re.escape(words)}(?![\wÀ-ỹ])", accented_lower(question)) for words in _ACROSS_ARTICLES
+        re.search(rf"(?<![\wÀ-ỹ]){re.escape(words)}(?![\wÀ-ỹ])", accented_lower(question))
+        for words in _ACROSS_ARTICLES
     )
     if len(numbered) > 1 and not parsed.refers_to_list and not asks_across:
         choices = " hay ".join(f"bài {pos} (\"{ctx['title']}\")" for pos, ctx in numbered)
@@ -1582,25 +1722,39 @@ def _follow_up_answer(
         outcome = _outcome("question_answering", answer, [ctx for _, ctx in numbered])
         outcome["keeps_list"] = True
         outcome["list_positions"] = [pos for pos, _ in numbered]
-        outcome["evidence"] = prior
         return outcome, previous_words
     if carried:
         contexts = [ctx for _, ctx in carried]
         positions = [pos for pos, _ in carried] if all(pos is not None for pos, _ in carried) else None
         outcome = _answer_from_articles(
-            question, contexts, stream_qa=stream_qa, list_positions=positions, parsed=parsed,
-            prior=prior, carried_words=previous_words,
+            question,
+            contexts,
+            stream_qa=stream_qa,
+            list_positions=positions,
+            parsed=parsed,
+            chat_history=chat_history,
         )
         if outcome.get("sources") or explicit:
             return _with_note(outcome, note), previous_words + own_words
 
     expanded = " ".join(previous_words + own_words) or question
-    chunks = retrieve(expanded)
+    retrieve_kwargs: dict[str, Any] = {}
+    if source is not None:
+        retrieve_kwargs["source"] = source
+    if category is not None:
+        retrieve_kwargs["category"] = category
+    if exclude_sources:
+        retrieve_kwargs["exclude_sources"] = list(exclude_sources)
+    chunks = retrieve(expanded, **retrieve_kwargs)
     if not chunks:
         return _outcome("question_answering", "Tôi chưa tìm thấy bài báo phù hợp để trả lời câu hỏi này."), own_words
-    articles = _with_full_text(group_chunks_by_article(chunks))
+    articles = _with_full_text(group_chunks_by_article(chunks), question=question, parsed=parsed)
     outcome = _answer_from_articles(
-        question, articles, stream_qa=stream_qa, parsed=parsed, prior=prior, carried_words=previous_words,
+        question,
+        articles,
+        stream_qa=stream_qa,
+        parsed=parsed,
+        chat_history=chat_history,
     )
     return _with_note(outcome, note), previous_words + own_words
 
@@ -1613,14 +1767,10 @@ def _question_answer(
     category: str | None,
     stream_qa: bool,
     exclude_sources: list[str] | None = None,
+    chat_history: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     clean_qa = _strip_source_mentions(question) if (source or exclude_sources) else question
     effective_qa = clean_qa or question
-    if parsed.yes_no:
-        return _yes_no_answer(
-            question, effective_qa, parsed, source=source, category=category,
-            exclude_sources=exclude_sources, stream_qa=stream_qa,
-        )
     retrieve_kwargs: dict[str, Any] = {}
     if source is not None:
         retrieve_kwargs["source"] = source
@@ -1631,121 +1781,14 @@ def _question_answer(
     chunks = retrieve(effective_qa, **retrieve_kwargs)
     if not chunks:
         return _outcome("question_answering", "Tôi chưa tìm thấy bài báo phù hợp để trả lời câu hỏi này.")
-    articles = _with_full_text(group_chunks_by_article(chunks))
-    return _answer_from_articles(effective_qa, articles, stream_qa=stream_qa, parsed=parsed)
-
-
-def _without_claim_details(parsed: ParsedTurn, names: list[str], numbers: list[str]) -> str:
-    """The question without its verification phrase and claim details, for a new search.
-
-    "Đúng hay sai: Tuần lễ Số được tổ chức ở Huế cho 700 đại biểu?" becomes "Tuần lễ
-    Số được tổ chức ở cho": names other than the subject, numbers and the noun a
-    number counts ("700 đại biểu") are left out. Empty when nothing was left out.
-    """
-    details = {
-        accented_lower(word) for word in names
-        if accented_lower(word) in parsed.entity_words and not subject_in(parsed, word)
-    } | set(numbers)
-    kept: list[str] = []
-    removed = False
-    skip_unit = False
-    for word, tag in zip(parsed.words, parsed.tags):
-        if skip_unit and tag.startswith("N"):
-            skip_unit = False
-            continue
-        skip_unit = False
-        lowered = accented_lower(word)
-        if lowered in details:
-            removed = True
-            skip_unit = word in numbers
-            continue
-        if tag == "F" or lexicon.is_one_of(word, lexicon.VERIFICATION_PHRASES, parsed.exact_accents):
-            continue
-        kept.append(word)
-    text = " ".join(kept)
-    for phrase in lexicon.VERIFICATION_PHRASES:  # phrases split over several tokens
-        text = re.sub(rf"(?i)^{re.escape(phrase)}\s+", "", text)
-    return text.strip() if removed else ""
-
-
-def _yes_no_answer(
-    question: str,
-    effective_qa: str,
-    parsed: ParsedTurn,
-    *,
-    source: str | None,
-    category: str | None,
-    exclude_sources: list[str] | None,
-    stream_qa: bool,
-) -> dict[str, Any]:
-    """A yes-or-no question with no article open.
-
-    Only articles about the question's subject that contain the whole claim (its
-    names and numbers) may answer it; a weather report that mentions Huế does not
-    confirm that an event took place in Huế. The claim's details steer the search
-    towards such articles, so when none is about the subject the search runs again
-    without them. When no article contains the whole claim, the reply says what the
-    most relevant article on the subject says instead (the search order, not the
-    number of matching details: an unrelated story may share the claim's number),
-    or that no article is about the subject.
-    """
-    retrieve_kwargs: dict[str, Any] = {}
-    if source is not None:
-        retrieve_kwargs["source"] = source
-    if category is not None:
-        retrieve_kwargs["category"] = category
-    if exclude_sources:
-        retrieve_kwargs["exclude_sources"] = list(exclude_sources)
-
-    def weigh(articles: list[dict[str, Any]]):
-        on_subject: list[dict[str, Any]] = []
-        confirming: list[dict[str, Any]] = []
-        closest: tuple[dict[str, Any], Any, dict[str, Any]] | None = None
-        for item in articles:
-            content = get_article_content(article_id=item.get("article_id"), url=item.get("url"))
-            text = _article_text(item, content)
-            if not subject_in(parsed, text):
-                continue
-            on_subject.append(item)
-            body = (content or {}).get("body") or " ".join(item.get("texts") or [])
-            premise = check_premise(question, parsed, text, body)
-            if premise is None or premise.holds:
-                confirming.append(item)
-                continue
-            if closest is None:
-                closest = (item, premise, content)
-        return on_subject, confirming, closest
-
-    chunks = retrieve(effective_qa, **retrieve_kwargs)
-    if not chunks:
-        return _outcome("question_answering", "Tôi chưa tìm thấy bài báo phù hợp để trả lời câu hỏi này.")
-    articles = group_chunks_by_article(chunks)
-    on_subject, confirming, closest = weigh(articles)
-    names, numbers = claim_parts(question)
-    if not on_subject and (names or numbers):
-        plain = _without_claim_details(parsed, names, numbers)
-        chunks = retrieve(plain, **retrieve_kwargs) if plain else []
-        if chunks:
-            articles = group_chunks_by_article(chunks)
-            on_subject, confirming, closest = weigh(articles)
-        if not on_subject:
-            subject = next(
-                (w for w in parsed.topic_nouns if not lexicon.is_one_of(w, lexicon.QUESTION_NOUNS)), ""
-            )
-            return _outcome(
-                "question_answering",
-                f"Tôi không tìm thấy bài báo nào về \"{subject}\" để kiểm tra điều này, "
-                "nên không xác nhận được.",
-            )
-    if confirming:
-        articles = confirming
-    elif closest is not None:
-        item, premise, content = closest
-        selected = dict(item)
-        selected["title"] = (content or {}).get("title") or item.get("title") or "Bài báo"
-        answer = premise_reply(premise, selected["title"], found_any=False)
-        return _outcome("question_answering", answer, [selected])
-    return _answer_from_articles(effective_qa, _with_full_text(articles), stream_qa=stream_qa, parsed=parsed)
+    articles = _with_full_text(group_chunks_by_article(chunks), question=effective_qa, parsed=parsed)
+    return _answer_from_articles(
+        effective_qa,
+        articles,
+        stream_qa=stream_qa,
+        parsed=parsed,
+        chat_history=chat_history,
+    )
 
 
 # --- The turn ------------------------------------------------------------------------
@@ -1758,11 +1801,9 @@ def _several_targets(
     intent: str,
     *,
     stream_qa: bool,
+    chat_history: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
-    """Several articles named by number: summarize or read each, otherwise compare them.
-
-    The user's order is kept; each part says which list number it is.
-    """
+    """Several articles named by number: summarize or read each, otherwise compare them."""
     wants_summary, wants_detail = _wants_summary_or_detail(question, "")
     if parsed.max_sentences and not wants_detail:
         wants_summary = True
@@ -1773,9 +1814,12 @@ def _several_targets(
         result_intent = "summarization" if wants_summary else "article_detail"
         for position, target in zip(positions, targets):
             part = _handle_target_article(
-                question, target, intent,
+                question,
+                target,
+                intent,
                 action="summary" if wants_summary else "detail",
                 max_sentences=parsed.max_sentences,
+                chat_history=chat_history,
             )
             parts.append(f"**Bài {position} trong danh sách**\n\n{part['answer']}")
             sources.extend(part.get("sources") or [target])
@@ -1785,14 +1829,20 @@ def _several_targets(
         kept_positions = []
         for position, target in zip(positions, targets):
             content = get_article_content(article_id=target.get("article_id"), url=target.get("url"))
-            ctx = _article_context(target, content)
+            body = ((content or {}).get("body") or "").strip() or ((content or {}).get("sapo") or target.get("sapo") or "").strip()
+            chunks = _select_top_chunks(body, question, parsed=parsed, top_n=2)
+            ctx = _article_context(target, content, texts=chunks)
             if ctx is not None:
                 contexts.append(ctx)
                 kept_positions.append(position)
         outcome = _answer_from_articles(
-            question, contexts, stream_qa=stream_qa, list_positions=kept_positions, parsed=parsed
+            question,
+            contexts,
+            stream_qa=stream_qa,
+            list_positions=kept_positions,
+            parsed=parsed,
+            chat_history=chat_history,
         )
-    # The articles came from the shown list; that list stays numbered as it was.
     outcome["keeps_list"] = True
     return outcome
 
@@ -1804,6 +1854,141 @@ def _is_slots_only(parsed: ParsedTurn) -> bool:
     )
 
 
+def _handle_classification(
+    question: str,
+    parsed: ParsedTurn,
+    state: ConversationState,
+    *,
+    source: str | None,
+    category: str | None,
+    exclude_sources: list[str] | None = None,
+    chat_history: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    inline_text = _extract_classification_inline_text(question)
+    if inline_text:
+        from nlp.text_classifier import predict_category
+
+        result = predict_category(body=inline_text)
+        cat_slug = str(result.get("category") or "")
+        cat_display = str(
+            result.get("category_display") or CATEGORY_DISPLAY.get(cat_slug, cat_slug)
+        )
+        confidence = float(result.get("confidence") or 0.0) * 100
+        return _outcome(
+            "text_classification",
+            f"Nội dung bạn cung cấp thuộc chuyên mục **{cat_display}** (độ tin cậy {confidence:.1f}%).",
+        )
+
+    targets, note, error = _resolve_targets(parsed, state)
+    if error:
+        return _outcome("text_classification", error)
+
+    target = targets[0] if targets else (
+        state.current_article() or (state.items[0] if state.items and not parsed.topic_words else None)
+    )
+    if target is not None:
+        outcome = _handle_target_article(
+            question,
+            target,
+            "text_classification",
+            action="classify",
+            parsed=parsed,
+            chat_history=chat_history,
+        )
+        return _with_note(outcome, note)
+
+    if parsed.topic_words:
+        cls_kwargs: dict[str, Any] = {"source": source, "category": category}
+        if exclude_sources:
+            cls_kwargs["exclude_sources"] = list(exclude_sources)
+        sources = _search_sources(question, **cls_kwargs)
+        if sources:
+            source_item, content = _find_source_with_body(sources)
+            chosen = source_item or sources[0]
+            return _handle_target_article(
+                question,
+                chosen,
+                "text_classification",
+                action="classify",
+                preloaded_content=content,
+                parsed=parsed,
+                chat_history=chat_history,
+            )
+
+    return _outcome(
+        "text_classification",
+        "Bạn muốn phân loại bài báo nào? Hãy chọn một bài báo hoặc nhập nội dung sau dấu hai chấm "
+        "(ví dụ: \"Phân loại văn bản: ...\").",
+    )
+
+
+def _handle_recommendation(
+    question: str,
+    parsed: ParsedTurn,
+    state: ConversationState,
+    *,
+    source: str | None = None,
+    category: str | None = None,
+    exclude_sources: list[str] | None = None,
+    concise_list: bool,
+    user_profile: Any | None = None,
+) -> dict[str, Any]:
+    exclude_ids = (
+        {str(x).strip() for x in getattr(user_profile, "viewed_article_ids", []) if str(x).strip()}
+        if user_profile is not None
+        else None
+    )
+
+    targets, note, error = _resolve_targets(parsed, state)
+    if error:
+        return _outcome("recommendation", error)
+
+    rec_limit = max(1, int(parsed.count)) if parsed.count else 4
+    filter_kwargs: dict[str, Any] = {}
+    if source is not None:
+        filter_kwargs["source"] = source
+    if category is not None:
+        filter_kwargs["category"] = category
+    if exclude_sources:
+        filter_kwargs["exclude_sources"] = tuple(exclude_sources)
+
+    normalized = f" {_normalize_label(question)} "
+    asks_similar = any(
+        cue in normalized
+        for cue in (" tuong tu ", " giong bai ", " cung chu de ", " lien quan den bai ")
+    )
+    target = targets[0] if targets else (
+        (state.current_article() or (state.items[0] if state.items else None))
+        if asks_similar
+        else None
+    )
+
+    if target is not None:
+        hydrated = target
+        if not target.get("sapo") or not target.get("category"):
+            content = get_article_content(article_id=target.get("article_id"), url=target.get("url"))
+            if content:
+                hydrated = {**target, **content}
+        recs = recommend_for_article(
+            hydrated,
+            limit=rec_limit,
+            exclude_ids=exclude_ids,
+            **filter_kwargs,
+        )
+        if recs:
+            title = hydrated.get("title") or "bài báo đã chọn"
+            answer = _format_recommendation_results(
+                f"Bài viết tương tự: {title}",
+                recs,
+                concise=concise_list,
+            )
+            return _with_note(_outcome("recommendation", answer, recs, is_list=True), note)
+
+    recs, caption = recommend_for_profile(user_profile, limit=rec_limit, **filter_kwargs)
+    answer = _format_recommendation_results(caption, recs, concise=concise_list)
+    return _with_note(_outcome("recommendation", answer, recs, is_list=True), note)
+
+
 def _decide(
     question: str,
     parsed: ParsedTurn,
@@ -1813,6 +1998,8 @@ def _decide(
     category_filter: str | None,
     concise_list: bool,
     stream_qa: bool,
+    chat_history: list[dict[str, str]] | None = None,
+    user_profile: Any | None = None,
 ) -> tuple[dict[str, Any], TurnRecord]:
     source = None if parsed.all_sources else (parsed.source or source_filter)
     exclude_sources = [value for value in parsed.exclude_sources if value != source]
@@ -1825,29 +2012,56 @@ def _decide(
     )
     intent = predict_intent(question)
 
-    # Small talk: trusted only when the message has no topic of its own. It records
-    # no subject, so the next question is not read as a follow-up to "xin chào".
+    # Small talk: trusted only when the message has no topic of its own.
     small_talk_words = conversation_words()
-    if intent in {"greeting", "introduction"} and all(
-        word in small_talk_words for word in parsed.topic_words
-    ) and not (parsed.item_refs or parsed.relative):
+    if (
+        intent in {"greeting", "introduction"}
+        and all(word in small_talk_words for word in parsed.topic_words)
+        and not (parsed.item_refs or parsed.relative)
+        and not _wants_classification(question, intent)
+        and not _wants_recommendation(question, intent)
+    ):
         record.topic_words = []
         if intent == "greeting":
             answer = (
                 "Xin chào! Tôi là Trợ lý đọc báo thông minh. "
-                "Tôi có thể giúp bạn tìm kiếm, tóm tắt và hỏi đáp "
+                "Tôi có thể giúp bạn tìm kiếm, tóm tắt, phân loại, gợi ý và hỏi đáp "
                 "về các bài báo tiếng Việt."
             )
         else:
             answer = INTRODUCTION_RESPONSE
         return _outcome(intent, answer), record
 
+    # 0. Classification or recommendation requests.
+    if _wants_classification(question, intent):
+        return _handle_classification(
+            question,
+            parsed,
+            state,
+            source=source,
+            category=category,
+            exclude_sources=exclude_sources,
+            chat_history=chat_history,
+        ), record
+
+    if _wants_recommendation(question, intent):
+        return _handle_recommendation(
+            question,
+            parsed,
+            state,
+            source=source,
+            category=category,
+            exclude_sources=exclude_sources,
+            concise_list=concise_list,
+            user_profile=user_profile,
+        ), record
+
     # 1. A specific article: number, position or "bài này".
     targets, note, error = _resolve_targets(parsed, state)
     if error:
         return _outcome(intent, error), record
     if targets and parsed.item_refs and not parsed.refs_named and not _targets_cover_topic(targets, parsed):
-        targets, note = [], ""  # "lần thứ 8" in a question about something else
+        targets, note = [], ""
     if not targets and _asks_for_quote(question):
         cited = _cited_articles(state) if state.last and state.last.intent == "question_answering" else []
         fallback = state.current_article() or (cited[0] if len(cited) == 1 else None)
@@ -1855,7 +2069,14 @@ def _decide(
             targets = [fallback]
     if targets:
         if len(targets) > 1:
-            outcome = _several_targets(question, parsed, targets, intent, stream_qa=stream_qa)
+            outcome = _several_targets(
+                question,
+                parsed,
+                targets,
+                intent,
+                stream_qa=stream_qa,
+                chat_history=chat_history,
+            )
             return _with_note(outcome, note), record
         action = _target_action(question, parsed, intent)
         outcome = _handle_target_article(
@@ -1866,6 +2087,7 @@ def _decide(
             max_sentences=parsed.max_sentences,
             stream_qa=stream_qa,
             parsed=parsed,
+            chat_history=chat_history,
         )
         return _with_note(outcome, note), record
     if parsed.relative == "current" and not parsed.is_question and state.current_article() is None and not state.items:
@@ -1879,18 +2101,21 @@ def _decide(
         or parsed.all_sources or parsed.refers_back or parsed.wants_other
     )
     if (wants_summary or wants_detail) and not parsed.topic_nouns and not parsed.is_question and not changes_list:
-        # "Tóm tắt giúp tôi": the open article, else the first in the list.
         target = state.current_article() or (state.items[0] if state.items else None)
         if target is not None:
             return _handle_target_article(
-                question, target, intent,
+                question,
+                target,
+                intent,
                 action="summary" if wants_summary else "detail",
-                max_sentences=parsed.max_sentences, stream_qa=stream_qa,
+                max_sentences=parsed.max_sentences,
+                stream_qa=stream_qa,
+                chat_history=chat_history,
             ), record
         return _outcome(
             intent,
             "Bạn muốn tóm tắt hoặc xem chi tiết bài báo nào? "
-            "Hãy tìm một chủ đề trước hoặc nhấn nút **✨ Tóm tắt** trên thẻ bài báo nhé.",
+            "Hãy tìm một chủ đề trước hoặc nhấn nút **Tóm tắt** trên thẻ bài báo nhé.",
         ), record
     if parsed.relative == "current" and not parsed.is_question and state.last is None:
         return _outcome(
@@ -1909,8 +2134,13 @@ def _decide(
     ):
         if parsed.max_sentences and last.target is not None and last.intent == "summarization":
             outcome = _handle_target_article(
-                question, last.target, "summarization", action="summary",
-                max_sentences=parsed.max_sentences, stream_qa=stream_qa,
+                question,
+                last.target,
+                "summarization",
+                action="summary",
+                max_sentences=parsed.max_sentences,
+                stream_qa=stream_qa,
+                chat_history=chat_history,
             )
             return outcome, record
         base = state.list_request or last.request
@@ -1933,8 +2163,6 @@ def _decide(
                 date_to=parsed.date_to or base.date_to,
                 skip=[],
             )
-            # The same request again ("ba bài khác", or the same count once more):
-            # continue after the articles already shown.
             repeated = merged.same_filters(state.list_request) and (
                 parsed.wants_other or merged.count == state.list_request.count
             )
@@ -1946,18 +2174,23 @@ def _decide(
             label = "Các bài tiếp theo" if repeated else "Lọc lại"
             return _with_note(outcome, f"*({label}: {merged.describe()})*\n\n"), record
 
-    # 3. "Trong hai bài vừa so sánh, bài nào …?": the articles just compared, not the whole list.
+    # 3. Within compared articles or narrowing the current list.
     compared = _compared_articles(state)
     if parsed.refers_to_list and compared and (parsed.topic_nouns or parsed.is_question):
-        return _within_compared(question, parsed, compared, stream_qa=stream_qa), record
-    # Narrow the current list to a subject: "trong những bài này, chỉ lấy bài về Arsenal".
+        return _within_compared(
+            question,
+            parsed,
+            compared,
+            stream_qa=stream_qa,
+            chat_history=chat_history,
+        ), record
     if parsed.refers_to_list and parsed.topic_nouns and state.items:
         return _narrow_current_list(parsed, state, concise_list=concise_list), record
 
     # 4. A question about the news. A question that only sets filters is a list request.
     current = state.current_article()
     asks = (
-        parsed.is_question
+        (parsed.is_question or _has_question_cue(question))
         and not _has_search_cue(question)
         and not _has_latest_cue(question)
         and not _is_slots_only(parsed)
@@ -1965,11 +2198,16 @@ def _decide(
     if asks and not (parsed.category and _has_topic_search_cue(question)):
         if current is not None and not _has_search_cue(question):
             active_content = get_article_content(article_id=current.get("article_id"), url=current.get("url"))
-            if _stays_on_article(question, parsed, current, active_content):
+            if _stays_on_article(parsed, current, active_content):
                 outcome = _handle_target_article(
-                    question, current, "question_answering", action="qa",
-                    preloaded_content=active_content, stream_qa=stream_qa, parsed=parsed,
-                    prior=list(last.evidence) if last else None,
+                    question,
+                    current,
+                    "question_answering",
+                    action="qa",
+                    preloaded_content=active_content,
+                    stream_qa=stream_qa,
+                    parsed=parsed,
+                    chat_history=chat_history,
                 )
                 return outcome, record
         points_back = (
@@ -1977,14 +2215,28 @@ def _decide(
             or bool(_carried_sources(question, parsed, state))
         )
         if points_back and last is not None and last.topic_words:
-            outcome, record.topic_words = _follow_up_answer(question, parsed, state, stream_qa=stream_qa)
+            outcome, record.topic_words = _follow_up_answer(
+                question,
+                parsed,
+                state,
+                source=source,
+                category=category,
+                exclude_sources=exclude_sources,
+                stream_qa=stream_qa,
+                chat_history=chat_history,
+            )
             return outcome, record
         return _question_answer(
-            question, parsed, source=source, category=category, stream_qa=stream_qa,
+            question,
+            parsed,
+            source=source,
+            category=category,
+            stream_qa=stream_qa,
             exclude_sources=exclude_sources,
+            chat_history=chat_history,
         ), record
 
-    # 5. A list: category, latest news, latest on a topic, or a keyword search.
+    # 5. A list: category, latest news, latest on a topic, or a hybrid search.
     request = ListRequest(
         action="search",
         topic_words=list(parsed.topic_words),
@@ -2001,18 +2253,24 @@ def _decide(
             labels = ", ".join(label.lower() for label in CATEGORY_DISPLAY.values())
             return _outcome(intent, f"Bạn hãy nêu rõ một chuyên mục, ví dụ: {labels}."), record
         if parsed.category is None:
-            # A category the data does not have: search its words across all articles.
             record.request = replace(request, action="search")
-            outcome = _run_list_request(record.request, concise_list=concise_list)
-            words = " ".join(parsed.topic_words)
-            return _with_note(outcome, f"*(Dữ liệu không có chuyên mục \"{words}\"; đây là các bài nhắc đến {words}.)*\n\n"), record
+            return _run_list_request(record.request, concise_list=concise_list), record
         record.request = replace(request, action="category")
     elif _has_latest_cue(question) or parsed.date_from is not None or (
         intent in {"latest_news", "latest_topic_search"} and not _has_search_cue(question)
     ):
         record.request = replace(request, action="latest_topic" if parsed.topic_words else "latest")
     elif intent in {"summarization", "article_detail"} and not _has_search_cue(question):
-        return _search_then_open(question, intent, source=source, category=category), record
+        return _search_then_open(
+            question,
+            intent,
+            source=source,
+            category=category,
+            exclude_sources=exclude_sources,
+            max_sentences=parsed.max_sentences,
+            parsed=parsed,
+            chat_history=chat_history,
+        ), record
     else:
         record.request = request
     if parsed.wants_other and record.request.same_filters(state.list_request):
@@ -2020,13 +2278,25 @@ def _decide(
     return _run_list_request(record.request, concise_list=concise_list), record
 
 
-def _search_then_open(question: str, intent: str, *, source: str | None, category: str | None) -> dict[str, Any]:
+def _search_then_open(
+    question: str,
+    intent: str,
+    *,
+    source: str | None,
+    category: str | None,
+    exclude_sources: list[str] | None = None,
+    max_sentences: int | None = None,
+    parsed: ParsedTurn | None = None,
+    chat_history: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
     """"Tóm tắt bài về X": find the best article about X, then summarize or show it."""
     search_kwargs: dict[str, Any] = {}
     if source is not None:
         search_kwargs["source"] = source
     if category is not None:
         search_kwargs["category"] = category
+    if exclude_sources:
+        search_kwargs["exclude_sources"] = list(exclude_sources)
     sources = _search_sources(question, **search_kwargs)
     source_item, content = _find_source_with_body(sources)
     if content is None:
@@ -2036,7 +2306,10 @@ def _search_then_open(question: str, intent: str, *, source: str | None, categor
         source_item,
         intent,
         action="summary" if intent == "summarization" else "detail",
+        max_sentences=max_sentences,
         preloaded_content=content,
+        parsed=parsed,
+        chat_history=chat_history,
     )
 
 
@@ -2049,12 +2322,10 @@ def respond(
     concise_list: bool = True,
     stream_qa: bool = True,
     today: date | None = None,
+    chat_history: list[dict[str, str]] | None = None,
+    user_profile: Any | None = None,
 ) -> dict[str, Any]:
-    """Answer one message and update ``state``.
-
-    Returns the outcome dict used by the app: ``kind`` ("answer" or "qa_stream"),
-    ``intent``, ``answer`` or ``stream``, ``sources``, ``selected_single``.
-    """
+    """Answer one message and update ``state``."""
     if not question or not question.strip():
         return _outcome("empty", "Bạn hãy nhập yêu cầu cần xử lý.")
     parsed = parse_turn(question, today)
@@ -2066,10 +2337,38 @@ def respond(
         category_filter=category_filter,
         concise_list=concise_list,
         stream_qa=stream_qa,
+        chat_history=chat_history,
+        user_profile=user_profile,
     )
     record.intent = outcome.get("intent", "")
     print(f"[INTENT] {record.intent} | {question} | {describe_turn(parsed)}")
     state.record(record, outcome)
+
+    sources = outcome.get("sources") or []
+    if (
+        len(sources) == 1
+        and record.intent in {
+            "semantic_search",
+            "latest_news",
+            "latest_topic_search",
+            "topic_search",
+            "recommendation",
+        }
+        and not outcome.get("selected_single")
+    ):
+        state.select(sources[0], "open")
+        record.target = sources[0]
+
+    if user_profile is not None:
+        if outcome.get("selected_single") and sources:
+            record_interaction(user_profile, article=sources[0])
+        elif parsed.topic_words and record.intent in {
+            "semantic_search",
+            "latest_topic_search",
+            "question_answering",
+        }:
+            record_interaction(user_profile, query=" ".join(parsed.topic_words))
+
     return outcome
 
 
@@ -2080,18 +2379,27 @@ def respond_on_article(
     state: ConversationState,
     *,
     stream_qa: bool = True,
+    chat_history: list[dict[str, str]] | None = None,
+    user_profile: Any | None = None,
 ) -> dict[str, Any]:
-    """A button on an article card: "summarize", "detail" or "qa" for that article."""
+    """A button on an article card: "summarize", "detail", "qa", or "classify" for that article."""
     mapping = {
         "summarize": ("summary", "summarization"),
         "detail": ("detail", "article_detail"),
         "qa": ("qa", "question_answering"),
+        "classify": ("classify", "text_classification"),
     }
     handler_action, intent = mapping.get(action, mapping["summarize"])
     parsed = parse_turn(question)
     outcome = _handle_target_article(
-        question, article, intent, action=handler_action, stream_qa=stream_qa, parsed=parsed,
-        prior=list(state.last.evidence) if state.last else None,
+        question,
+        article,
+        intent,
+        action=handler_action,
+        max_sentences=parsed.max_sentences,
+        stream_qa=stream_qa,
+        parsed=parsed,
+        chat_history=chat_history,
     )
     record = TurnRecord(
         question=question,
@@ -2100,6 +2408,8 @@ def respond_on_article(
         max_sentences=parsed.max_sentences,
     )
     state.record(record, outcome)
+    if user_profile is not None:
+        record_interaction(user_profile, article=article)
     return outcome
 
 
@@ -2114,6 +2424,8 @@ def _execute_turn_plan(
     concise_list: bool = False,
     stream_qa: bool = False,
     state: ConversationState | None = None,
+    chat_history: list[dict[str, str]] | None = None,
+    user_profile: Any | None = None,
 ) -> dict[str, Any]:
     """Compatibility entry point taking the older separate context values."""
     if state is None:
@@ -2125,6 +2437,8 @@ def _execute_turn_plan(
         category_filter=category_filter,
         concise_list=concise_list,
         stream_qa=stream_qa,
+        chat_history=chat_history,
+        user_profile=user_profile,
     )
 
 
@@ -2137,8 +2451,10 @@ def prepare_turn_response(
     category_filter: str | None = None,
     concise_list: bool = True,
     state: ConversationState | None = None,
+    chat_history: list[dict[str, str]] | None = None,
+    user_profile: Any | None = None,
 ) -> dict[str, Any]:
-    """UI-oriented entry point returning either a complete answer or a live Qwen token stream."""
+    """UI-oriented entry point returning either a complete answer or a live answer stream."""
     return _execute_turn_plan(
         question,
         context_sources=context_sources,
@@ -2149,6 +2465,8 @@ def prepare_turn_response(
         concise_list=concise_list,
         stream_qa=True,
         state=state,
+        chat_history=chat_history,
+        user_profile=user_profile,
     )
 
 
@@ -2161,6 +2479,8 @@ def handle_intent(
     active_article: dict[str, Any] | None = None,
     concise_list: bool = False,
     state: ConversationState | None = None,
+    chat_history: list[dict[str, str]] | None = None,
+    user_profile: Any | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Dự đoán ý định và điều phối tới chức năng phù hợp."""
     outcome = _execute_turn_plan(
@@ -2173,5 +2493,7 @@ def handle_intent(
         concise_list=concise_list,
         stream_qa=False,
         state=state,
+        chat_history=chat_history,
+        user_profile=user_profile,
     )
     return outcome["answer"], outcome["sources"]

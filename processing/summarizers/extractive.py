@@ -182,8 +182,13 @@ class PhoBERTCentroidSummarizer(Summarizer):
         if self._embed is None:
             from nlp.semantic_search import create_embeddings
 
+            use_presegmented = bool(self._segment)
             self._embed = lambda texts: create_embeddings(
-                texts, batch_size=16, normalize=True, max_length=256
+                texts,
+                batch_size=16,
+                normalize=True,
+                max_length=256,
+                presegmented=use_presegmented,
             )
         inputs = [self._segment(s) for s in sentences] if self._segment else sentences
         vectors = np.asarray(self._embed(inputs), dtype=np.float64)
@@ -204,12 +209,18 @@ class PhoBERTCentroidSummarizer(Summarizer):
         return _join_in_document_order(sentences, selected)
 
     def describe(self) -> dict[str, Any]:
+        from config import PHOBERT_MODEL_DIR, PROJECT_ROOT
+
+        try:
+            encoder_path = PHOBERT_MODEL_DIR.resolve().relative_to(PROJECT_ROOT.resolve()).as_posix()
+        except ValueError:
+            encoder_path = str(PHOBERT_MODEL_DIR)
         return {
             **super().describe(),
             "num_sentences": self.num_sentences,
             "mmr_diversity": self.diversity,
             "word_segmented": self._segment is not None,
-            "encoder": "PhoBERT mean pooling (models/phobert)",
+            "encoder": f"PhoBERT mean pooling ({encoder_path})",
         }
 
     def close(self) -> None:

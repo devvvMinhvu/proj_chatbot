@@ -1,4 +1,8 @@
-def split_text(text, chunk_size=400, overlap=50):
+DEFAULT_CHUNK_SIZE = 400
+DEFAULT_CHUNK_OVERLAP = 50
+
+
+def split_text(text, chunk_size=DEFAULT_CHUNK_SIZE, overlap=DEFAULT_CHUNK_OVERLAP):
     if chunk_size <= 0:
         raise ValueError("chunk_size phải lớn hơn 0")
 

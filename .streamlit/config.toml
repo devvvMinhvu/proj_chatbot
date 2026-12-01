@@ -1,0 +1,68 @@
+[runner]
+# Streamlit runs a full gc.collect() after every script run by default. Hands-free
+# mode reruns a fragment every 0.5 s, and with torch/transformers loaded each full
+# collection takes ~0.2 s while holding the GIL. That pegged one CPU core and
+# starved streamlit-webrtc's event loop until the microphone connection dropped.
+# Python's own automatic garbage collection still runs normally.
+postScriptGC = false
+
+[browser]
+gatherUsageStats = false
+
+# ---------------------------------------------------------------------------
+# Theme: an editorial "newspaper" look. Warm paper background, ink text, one
+# news-red accent. Be Vietnam Pro was designed for Vietnamese diacritics; Lora
+# (serif, with Vietnamese support) gives headings a masthead feel. Light and
+# dark are both defined, so the appearance toggle in Settings stays available.
+# ---------------------------------------------------------------------------
+[theme]
+font = "'Be Vietnam Pro':https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap"
+headingFont = "Lora:https://fonts.googleapis.com/css2?family=Lora:wght@500;600;700&display=swap"
+baseFontSize = 15
+baseFontWeight = 400
+headingFontSizes = ["2.1rem", "1.5rem", "1.2rem", "1.05rem", "0.95rem", "0.9rem"]
+headingFontWeights = [700, 600, 600, 600, 600, 600]
+baseRadius = "0.6rem"
+buttonRadius = "0.6rem"
+showWidgetBorder = true
+showSidebarBorder = true
+linkUnderline = false
+paddingTop = "1.5rem"
+
+[theme.light]
+primaryColor = "#A4161A"
+backgroundColor = "#FBFAF7"
+secondaryBackgroundColor = "#F1EDE5"
+textColor = "#1F1D1A"
+linkColor = "#A4161A"
+borderColor = "#E2DCD0"
+codeBackgroundColor = "#F1EDE5"
+grayColor = "#6B655C"
+redColor = "#A4161A"
+
+[theme.dark]
+primaryColor = "#C8372D"
+backgroundColor = "#14120F"
+secondaryBackgroundColor = "#1F1C18"
+textColor = "#ECE7DE"
+linkColor = "#F08A7E"
+borderColor = "#35302A"
+codeBackgroundColor = "#1F1C18"
+grayColor = "#A39B8F"
+redColor = "#E0574C"
+
+[theme.light.sidebar]
+backgroundColor = "#F4F1EA"
+secondaryBackgroundColor = "#FBFAF7"
+textColor = "#1F1D1A"
+borderColor = "#E2DCD0"
+primaryColor = "#A4161A"
+linkColor = "#A4161A"
+
+[theme.dark.sidebar]
+backgroundColor = "#0F0D0B"
+secondaryBackgroundColor = "#1F1C18"
+textColor = "#ECE7DE"
+borderColor = "#35302A"
+primaryColor = "#C8372D"
+linkColor = "#F08A7E"

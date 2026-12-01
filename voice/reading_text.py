@@ -1,8 +1,9 @@
 """Create a separate, speech-friendly script from the assistant's display text.
 
 The original answer is never modified. This module prepares concise text for
-Edge TTS: strips URLs, UI tips, and redundant timestamps in multi-article lists,
-and caps list narration to the top headlines so voice responses stay fast.
+local Piper TTS (WAV): strips URLs, UI tips, and redundant timestamps in
+multi-article lists, and caps list narration to the top headlines so voice
+responses stay fast.
 """
 
 from __future__ import annotations
@@ -10,11 +11,9 @@ from __future__ import annotations
 import re
 from typing import Any, Optional
 
-_SOURCE_NAMES = {
-    "vnexpress": "VnExpress",
-    "tienphong": "Tiền Phong",
-    "tuoitre": "Tuổi Trẻ",
-}
+from config import SOURCE_DISPLAY
+
+_SOURCE_NAMES = dict(SOURCE_DISPLAY)
 
 _URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 _MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\(https?://[^)]+\)")
@@ -26,7 +25,9 @@ _INLINE_LIST_NUMBER_RE = re.compile(
     r"(?<=[.!?])\s+\d{1,2}[.)]\s+(?=[A-ZÀ-Ỹ])"
 )
 _SOURCE_SUFFIX_RE = re.compile(
-    r"\s+[—–-]\s+(vnexpress|tienphong|tuoitre)\b",
+    r"\s+[—–-]\s+("
+    + "|".join(re.escape(slug) for slug in SOURCE_DISPLAY)
+    + r")\b",
     re.IGNORECASE,
 )
 _PUBLISHED_AT_RE = re.compile(
@@ -34,7 +35,7 @@ _PUBLISHED_AT_RE = re.compile(
     r"(?:\s+(\d{1,2}):(\d{2}))?",
     re.IGNORECASE,
 )
-_UI_TIP_RE = re.compile(r"^\s*💡")
+_UI_TIP_RE = re.compile(r"^\s*(?:\*{0,2}Gợi ý\s*:|\*Nhấn\s+)", re.IGNORECASE)
 
 
 def _format_publication_date(match: re.Match[str]) -> str:

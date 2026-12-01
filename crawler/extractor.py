@@ -29,8 +29,21 @@ def text_blocks(node) -> str:
 
 
 def clean_text(node) -> str:
-    """Format extracted HTML blocks into clean paragraph-separated text."""
-    return "\n\n".join(" ".join(line.split()) for line in text_blocks(node).splitlines() if line.strip())
+    """Format extracted HTML blocks into clean paragraph-separated text without duplicates."""
+    paragraphs: list[str] = []
+    seen_long: set[str] = set()
+    prev: str | None = None
+    for line in text_blocks(node).splitlines():
+        paragraph = " ".join(line.split())
+        if not paragraph or paragraph == prev:
+            continue
+        if len(paragraph.split()) >= 6:
+            if paragraph in seen_long:
+                continue
+            seen_long.add(paragraph)
+        paragraphs.append(paragraph)
+        prev = paragraph
+    return "\n\n".join(paragraphs)
 
 
 def strip_publisher_suffix(value: str) -> str:
@@ -166,7 +179,7 @@ def extract_body(html: str, url: str) -> str:
     if body is None:
         raise ValueError(f"Missing article container {selector}")
     if host == "vnexpress.net":
-        for location in body.select(".location-stamp"):
+        for location in soup.select(".location-stamp"):
             location.insert_after(" ")
         end = body.select_one("#article-end")
         if end:
@@ -192,12 +205,10 @@ def extract_body(html: str, url: str) -> str:
     if not body.select_one("p, h2, h3, li, figcaption, td, blockquote") and not (media_article and lead):
         raise ValueError("Article container has no readable article blocks")
     content = clean_text(body)
-    if lead is not None and lead is not body and body not in lead.parents:
+    if not content and media_article and lead is not None and lead is not body and body not in lead.parents:
         for node in lead.select(NOISE):
             node.decompose()
-        introduction = clean_text(lead)
-        if introduction and not content.startswith(introduction):
-            content = introduction + ("\n\n" + content if content else "")
+        content = clean_text(lead)
     if not content:
         raise ValueError("Article body is empty")
     if "\ufffd" in content:
@@ -207,6 +218,9 @@ def extract_body(html: str, url: str) -> str:
 
 def extract_sapo(soup: BeautifulSoup, host: str, body: str, listing_description: str) -> str:
     """Find the article introduction, using page metadata or body text as fallbacks."""
+    if host == "vnexpress.net":
+        for location in soup.select(".location-stamp"):
+            location.insert_after(" ")
     lead_selector = SITES[host][1]
     lead = soup.select_one(lead_selector)
     if lead is not None:

@@ -5,37 +5,157 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <style>
     :root { color-scheme: light dark; }
+    * { box-sizing: border-box; }
     body {
       margin: 0;
-      padding: 6px 2px;
+      padding: 2px 0;
       font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      color: var(--text-color, #333);
+      color: var(--text-color, inherit);
       background: transparent;
     }
-    .bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-    .status { font-size: 13px; opacity: .82; flex: 1 1 180px; }
-    button {
-      border: 1px solid rgba(128,128,128,.55);
+    .bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      border-radius: 10px;
+      border: 1px solid rgba(128, 128, 128, 0.22);
+      background: rgba(128, 128, 128, 0.07);
+      padding: 6px 12px;
+      transition: border-color 0.18s ease, background-color 0.18s ease;
+    }
+    .indicator {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      flex: 0 0 18px;
+      opacity: 0.82;
+    }
+    .icon-speaker {
+      width: 16px;
+      height: 16px;
+      display: block;
+    }
+    .eq {
+      display: none;
+      align-items: flex-end;
+      justify-content: space-between;
+      width: 14px;
+      height: 14px;
+      gap: 2px;
+    }
+    .eq span {
+      display: block;
+      width: 3px;
       border-radius: 999px;
-      padding: 7px 14px;
+      background: currentColor;
+      animation: eq-bounce 0.85s ease-in-out infinite;
+    }
+    .eq span:nth-child(1) {
+      height: 6px;
+      animation-delay: 0s;
+    }
+    .eq span:nth-child(2) {
+      height: 13px;
+      animation-delay: 0.18s;
+    }
+    .eq span:nth-child(3) {
+      height: 8px;
+      animation-delay: 0.34s;
+    }
+    @keyframes eq-bounce {
+      0%, 100% { transform: scaleY(0.42); opacity: 0.55; }
+      50% { transform: scaleY(1); opacity: 1; }
+    }
+    .bar.is-playing .icon-speaker {
+      display: none;
+    }
+    .bar.is-playing .eq {
+      display: inline-flex;
+    }
+    .status {
+      font-size: 13px;
+      line-height: 1.35;
+      opacity: 0.86;
+      flex: 1 1 160px;
+    }
+    .actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    button {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      border: 1px solid rgba(128, 128, 128, 0.28);
+      border-radius: 8px;
+      padding: 5px 10px;
       background: transparent;
       color: inherit;
       cursor: pointer;
-      font-size: 13px;
+      font-size: 12.5px;
+      font-weight: 500;
+      line-height: 1.25;
+      transition: background-color 0.15s ease, border-color 0.15s ease;
     }
-    button.primary { background: #ff4b4b; border-color: #ff4b4b; color: white; }
+    button:hover {
+      background: rgba(128, 128, 128, 0.13);
+      border-color: rgba(128, 128, 128, 0.45);
+    }
+    button.primary {
+      background: rgba(128, 128, 128, 0.12);
+      border-color: rgba(128, 128, 128, 0.36);
+    }
+    button.primary:hover {
+      background: rgba(128, 128, 128, 0.22);
+      border-color: rgba(128, 128, 128, 0.55);
+    }
+    button.stop:hover {
+      background: rgba(220, 38, 38, 0.12);
+      border-color: rgba(220, 38, 38, 0.45);
+    }
+    button svg {
+      width: 13px;
+      height: 13px;
+      flex-shrink: 0;
+    }
     button[hidden] { display: none; }
   </style>
 </head>
 <body>
-  <div class="bar">
-    <span id="status" class="status">Đang chờ âm thanh…</span>
-    <button id="play" class="primary" hidden>▶ Phát / tiếp tục</button>
-    <button id="stop" hidden>⏹ Dừng đọc</button>
+  <div id="bar" class="bar">
+    <span class="indicator" aria-hidden="true">
+      <svg class="icon-speaker" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+        <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+        <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+      </svg>
+      <span class="eq"><span></span><span></span><span></span></span>
+    </span>
+    <span id="status" class="status">Đang chờ âm thanh...</span>
+    <span class="actions">
+      <button id="play" class="primary" type="button" hidden>
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <polygon points="6 4 20 12 6 20 6 4"></polygon>
+        </svg>
+        <span>Phát tiếp</span>
+      </button>
+      <button id="stop" class="stop" type="button" hidden>
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <rect x="5" y="5" width="14" height="14" rx="2"></rect>
+        </svg>
+        <span>Dừng đọc</span>
+      </button>
+    </span>
   </div>
 
   <script>
     (() => {
+      const barEl = document.getElementById("bar");
       const statusEl = document.getElementById("status");
       const playButton = document.getElementById("play");
       const stopButton = document.getElementById("stop");
@@ -51,6 +171,15 @@
       let totalReceived = 0;
       let totalPlayed = 0;
 
+      function updateHeight() {
+        const height = Math.max(document.body.scrollHeight, document.documentElement.scrollHeight);
+        window.parent.postMessage({
+          isStreamlitMessage: true,
+          type: "streamlit:setFrameHeight",
+          height
+        }, "*");
+      }
+
       function sendValue(status) {
         if (!currentTaskId) return;
         window.parent.postMessage({
@@ -62,15 +191,13 @@
 
       function setStatus(message) {
         statusEl.textContent = message;
-        window.parent.postMessage({
-          isStreamlitMessage: true,
-          type: "streamlit:setFrameHeight",
-          height: document.body.scrollHeight
-        }, "*");
+        updateHeight();
       }
 
       function syncButtons() {
-        const hasMoreOrPlaying = Boolean(currentAudio) || pending.length > 0;
+        const isPlaying = Boolean(currentAudio);
+        const hasMoreOrPlaying = isPlaying || pending.length > 0;
+        barEl.classList.toggle("is-playing", isPlaying);
         stopButton.hidden = stoppedByUser || !hasMoreOrPlaying;
       }
 
@@ -80,6 +207,7 @@
           finishedReported = true;
           playButton.hidden = true;
           stopButton.hidden = true;
+          barEl.classList.remove("is-playing");
           setStatus(`Đã đọc xong ${totalPlayed} phần âm thanh.`);
           sendValue("finished");
         }
@@ -93,7 +221,7 @@
             reportFinishedIfReady();
           } else {
             syncButtons();
-            setStatus(`Đã phát ${totalPlayed} phần; đang chuẩn bị phần tiếp theo…`);
+            setStatus(`Đã phát ${totalPlayed} phần; đang chuẩn bị phần tiếp theo...`);
           }
           return;
         }
@@ -105,7 +233,7 @@
         blocked = false;
         playButton.hidden = true;
         syncButtons();
-        setStatus(`Đang đọc phần ${totalPlayed + 1}${currentArgs.is_complete ? `/${totalReceived}` : ""}…`);
+        setStatus(`Đang đọc phần ${totalPlayed + 1}${currentArgs.is_complete ? `/${totalReceived}` : ""}...`);
 
         audio.onended = () => {
           currentAudio = null;
@@ -119,7 +247,7 @@
           blocked = true;
           playButton.hidden = false;
           syncButtons();
-          setStatus("Trình duyệt chưa phát được âm thanh. Nhấn Phát / tiếp tục để thử lại.");
+          setStatus("Trình duyệt chưa phát được âm thanh. Nhấn Phát tiếp để thử lại.");
           sendValue("blocked");
         };
 
@@ -131,7 +259,7 @@
             blocked = true;
             playButton.hidden = false;
             syncButtons();
-            setStatus("Trình duyệt chặn tự động phát. Nhấn Phát / tiếp tục để nghe.");
+            setStatus("Trình duyệt chặn tự động phát. Nhấn Phát tiếp để nghe.");
             sendValue("blocked");
           });
         }
@@ -157,6 +285,7 @@
         if (stoppedByUser) {
           playButton.hidden = true;
           stopButton.hidden = true;
+          barEl.classList.remove("is-playing");
           setStatus("Đã dừng đọc.");
           return;
         }
@@ -178,7 +307,7 @@
           setStatus(`Đã sẵn sàng ${totalPlayed}/${totalReceived} phần âm thanh.`);
         } else {
           syncButtons();
-          setStatus(args.is_complete ? `Đã đọc xong ${totalPlayed} phần âm thanh.` : "Đang chuẩn bị âm thanh…");
+          setStatus(args.is_complete ? `Đã đọc xong ${totalPlayed} phần âm thanh.` : "Đang chuẩn bị âm thanh...");
           reportFinishedIfReady();
         }
       }
@@ -199,11 +328,10 @@
         pending = [];
         playButton.hidden = true;
         stopButton.hidden = true;
+        barEl.classList.remove("is-playing");
         setStatus("Đã dừng đọc.");
         sendValue("stopped");
       });
-
-
 
       window.addEventListener("message", (event) => {
         const data = event.data || {};
@@ -212,16 +340,16 @@
         }
       });
 
+      if (typeof ResizeObserver === "function") {
+        new ResizeObserver(updateHeight).observe(barEl);
+      }
+
       window.parent.postMessage({
         isStreamlitMessage: true,
         type: "streamlit:componentReady",
         apiVersion: 1
       }, "*");
-      window.parent.postMessage({
-        isStreamlitMessage: true,
-        type: "streamlit:setFrameHeight",
-        height: document.body.scrollHeight
-      }, "*");
+      updateHeight();
     })();
   </script>
 </body>

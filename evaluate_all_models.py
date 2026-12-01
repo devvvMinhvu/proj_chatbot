@@ -36,9 +36,11 @@ from typing import Any
 
 from config import (
     DATA_DIR,
+    DEFAULT_LLM_MODEL,
     INTENT_DATASET_PATH,
     INTENT_MODEL_PATH,
     NEWS_JSONL_PATH,
+    PHOBERT_TOPIC_MODEL_DIR,
     PROJECT_ROOT,
     REPORTS_DIR,
     TEXT_CLASSIFIER_MODEL_PATH,
@@ -247,12 +249,41 @@ def component_category() -> dict[str, Any]:
     if not texts:
         raise ValueError("Không có bản ghi đủ title/sapo/body và category.")
 
-    return evaluate_classifier(
+    result = evaluate_classifier(
         name="text_classifier (topic classification)",
         data_texts=texts,
         labels=labels,
         model_path=TEXT_CLASSIFIER_MODEL_PATH,
     )
+
+    phobert_metrics_path = PHOBERT_TOPIC_MODEL_DIR / "metrics.json"
+    if phobert_metrics_path.exists():
+        try:
+            phobert_data = json.loads(phobert_metrics_path.read_text(encoding="utf-8"))
+            phobert_block = phobert_data.get("phobert") or {}
+            tfidf_block = phobert_data.get("tfidf_logreg") or {}
+            result["phobert_topic_classifier"] = {
+                "metrics_path": str(phobert_metrics_path),
+                "created": phobert_data.get("created"),
+                "split": phobert_data.get("split"),
+                "best_epoch": phobert_data.get("best_epoch"),
+                "accuracy": phobert_block.get("accuracy"),
+                "macro_f1": phobert_block.get("macro_f1"),
+                "ms_per_article": phobert_block.get("ms_per_article"),
+                "tfidf_baseline_accuracy": tfidf_block.get("accuracy"),
+                "tfidf_baseline_macro_f1": tfidf_block.get("macro_f1"),
+                "mcnemar_phobert_vs_tfidf": phobert_data.get("mcnemar_phobert_vs_tfidf"),
+            }
+            print("\nPhoBERT topic classifier (từ metrics.json đã lưu):")
+            print(
+                f"  Accuracy={float(phobert_block.get('accuracy') or 0):.4f} | "
+                f"Macro-F1={float(phobert_block.get('macro_f1') or 0):.4f} | "
+                f"Tốc độ={float(phobert_block.get('ms_per_article') or 0):.2f} ms/bài"
+            )
+        except (OSError, json.JSONDecodeError) as exc:
+            result["phobert_topic_classifier_error"] = str(exc)
+
+    return result
 
 
 def component_retrieval() -> dict[str, Any]:
@@ -324,11 +355,16 @@ def component_retrieval() -> dict[str, Any]:
     return result
 
 
-def component_rag() -> dict[str, Any]:
-    print_header("4/5 - RAG + QWEN2.5-1.5B: KIỂM THỬ VẬN HÀNH")
+DEFAULT_RAG_QUERY = "Tin tức mới nhất về kinh tế và giá vàng hôm nay có gì đáng chú ý?"
+
+
+def component_rag(
+    query: str = DEFAULT_RAG_QUERY,
+    expected_pattern: str | None = None,
+) -> dict[str, Any]:
+    print_header(f"4/5 - RAG + {DEFAULT_LLM_MODEL.upper()}: KIỂM THỬ VẬN HÀNH")
     from rag.pipeline import ask
 
-    query = "Dự án vệ sinh học đường tại Sơn La đã xây mới bao nhiêu công trình?"
     started = time.perf_counter()
     output = ask(query)
     elapsed = time.perf_counter() - started
@@ -339,25 +375,30 @@ def component_rag() -> dict[str, Any]:
     answer = safe_text(output.get("answer"))
     sources = output.get("sources") or []
     source_count = len(sources) if hasattr(sources, "__len__") else 0
-    answer_has_expected_number = bool(re.search(r"\b11\b", answer))
-    result = {
-        "name": "RAG retrieval + Qwen2.5-1.5B generation",
+    matched_expected = (
+        bool(re.search(expected_pattern, answer)) if expected_pattern else None
+    )
+    result: dict[str, Any] = {
+        "name": f"RAG retrieval + {DEFAULT_LLM_MODEL} generation",
         "status": "ok" if answer else "warning",
         "query": query,
         "latency_seconds": round(elapsed, 4),
         "answer_length_chars": len(answer),
         "source_count": source_count,
         "answer_preview": answer[:1200],
-        "expected_fact_11_present": answer_has_expected_number,
         "evaluation_note": (
-            "Single-question smoke test. The check for '11' is a project-specific heuristic, "
-            "not a general answer-quality metric. For rigorous evaluation, create labelled QA "
+            "Single-question smoke test. For rigorous evaluation, create labelled QA "
             "items with expected answers and source documents."
         ),
     }
+    if expected_pattern:
+        result["expected_pattern"] = expected_pattern
+        result["matched_expected_pattern"] = matched_expected
+    print(f"Truy vấn: {query}")
     print(f"Thời gian: {elapsed:.2f}s")
     print(f"Số nguồn: {source_count}")
-    print(f"Có số liệu kiểm tra '11': {answer_has_expected_number}")
+    if expected_pattern:
+        print(f"Khớp mẫu '{expected_pattern}': {matched_expected}")
     print("Câu trả lời:")
     print(answer[:1200] or "(Rỗng)")
     return result
@@ -435,12 +476,18 @@ def component_summarization(sample_count: int) -> dict[str, Any]:
     return result
 
 
-def run_component(component: str, summarization_samples: int) -> dict[str, Any]:
+def run_component(
+    component: str,
+    summarization_samples: int,
+    *,
+    rag_query: str = DEFAULT_RAG_QUERY,
+    rag_expected_pattern: str | None = None,
+) -> dict[str, Any]:
     functions = {
         "intent": component_intent,
         "category": component_category,
         "retrieval": component_retrieval,
-        "rag": component_rag,
+        "rag": lambda: component_rag(query=rag_query, expected_pattern=rag_expected_pattern),
         "summarization": lambda: component_summarization(summarization_samples),
     }
     report_path = COMPONENT_REPORT_DIR / f"{component}.json"
@@ -482,13 +529,28 @@ def main() -> int:
         choices=COMPONENTS,
         help="Chỉ đánh giá một thành phần để kiểm thử riêng.",
     )
+    parser.add_argument(
+        "--rag-query",
+        default=DEFAULT_RAG_QUERY,
+        help="Câu hỏi kiểm thử vận hành cho thành phần RAG.",
+    )
+    parser.add_argument(
+        "--rag-expected-pattern",
+        default=None,
+        help="Biểu thức chính quy tùy chọn kiểm tra câu trả lời RAG.",
+    )
     args = parser.parse_args()
 
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
     COMPONENT_REPORT_DIR.mkdir(parents=True, exist_ok=True)
 
     if args.component:
-        run_component(args.component, args.summarization_samples)
+        run_component(
+            args.component,
+            args.summarization_samples,
+            rag_query=args.rag_query,
+            rag_expected_pattern=args.rag_expected_pattern,
+        )
         return 0
 
     selected = [args.only] if args.only else COMPONENTS
@@ -506,14 +568,27 @@ def main() -> int:
             component,
             "--summarization-samples",
             str(args.summarization_samples),
+            "--rag-query",
+            args.rag_query,
         ]
+        if args.rag_expected_pattern:
+            command.extend(["--rag-expected-pattern", args.rag_expected_pattern])
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
         completed = subprocess.run(command, cwd=ROOT, env=env, check=False)
         if completed.returncode != 0:
             print(f"Tiến trình {component} kết thúc với mã {completed.returncode}.")
 
+    final_path = REPORT_DIR / "model_evaluation_report.json"
     results: dict[str, Any] = {}
+    if args.only and final_path.exists():
+        try:
+            existing_report = json.loads(final_path.read_text(encoding="utf-8"))
+            if isinstance(existing_report, dict) and isinstance(existing_report.get("components"), dict):
+                results.update(existing_report["components"])
+        except (OSError, json.JSONDecodeError):
+            pass
+
     for component in selected:
         part_path = COMPONENT_REPORT_DIR / f"{component}.json"
         if part_path.exists():
@@ -535,7 +610,6 @@ def main() -> int:
             "Summarization ROUGE uses sapo as a proxy reference, not guaranteed ground truth.",
         ],
     }
-    final_path = REPORT_DIR / "model_evaluation_report.json"
     write_json(final_path, final_report)
 
     print_header("TỔNG KẾT")

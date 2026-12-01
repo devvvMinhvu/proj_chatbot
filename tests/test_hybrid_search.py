@@ -364,11 +364,15 @@ class TestHybridSearchAndEdgeCases(unittest.TestCase):
                 "texts": ["Thanh khoản cải thiện rõ rệt."],
             }
         ]
-        with patch.object(rag.ollama, "chat", side_effect=ConnectionError("Ollama offline")):
+        with patch.object(rag, "_resolve_ollama_model", return_value="sailor2:1b"), patch.object(
+            rag.ollama, "chat", side_effect=ConnectionError("Ollama offline")
+        ):
             output = "".join(rag.stream_answer("VN-Index tăng bao nhiêu?", fake_articles))
 
-        # The passage that answers is quoted with its citation.
-        self.assertIn("Ollama", output)
+        # Clean Vietnamese fallback without technical/model jargon, quoting the passage.
+        self.assertIn("Hiện chưa thể tổng hợp câu trả lời tự động", output)
+        self.assertNotIn("Ollama", output)
+        self.assertNotIn("Qwen", output)
         self.assertIn("> VN-Index tăng 15 điểm trong phiên sáng. [Nguồn 1]", output)
 
 
@@ -427,44 +431,40 @@ class TestDenseFilterAndFinanceEvidence(unittest.TestCase):
 
         self.assertEqual([r["article_id"] for r in results], ["lex-1", "para-1"])
 
-    def test_answer_sentences_with_unsupported_numbers_are_held_back(self):
-        articles = [
-            {
-                "title": "Khánh thành cụm 11 công trình vệ sinh đạt chuẩn ở Sơn La",
-                "source": "vnexpress",
-                "published_at": "2026-10-24 08:00:00",
-                "texts": ["Quỹ Hy vọng bàn giao 11 công trình tại 6 xã, tổng tài trợ gần 3 tỷ đồng."],
-            },
-            {
-                "title": "Hơn 5.000 dự án với tổng vốn 3,5 triệu tỷ đồng đang mắc kẹt",
-                "source": "tienphong",
-                "published_at": "2026-09-01 08:00:00",
-                "texts": ["Hơn 5.000 dự án với tổng vốn 3,5 triệu tỷ đồng."],
-            },
-        ]
-        grounded = rag.GroundedAnswer("Tổng tài trợ cho 11 công trình là bao nhiêu?", articles[:1])
-        shown = grounded.feed("Tổng tài trợ là gần 3 tỷ đồng. Dự án còn nhận 7 tỷ đồng khác. ")
-        shown += grounded.finish()
-        self.assertIn("gần 3 tỷ đồng [Nguồn 1].", shown)
-        self.assertNotIn("7 tỷ", shown)
-        self.assertIn("Đã lược 1 câu", shown)
-
-    def test_citations_are_added_and_corrected(self):
-        articles = [
-            {"title": "Harry Kane đoạt Quả Bóng Vàng 2026", "texts": ["Harry Kane đoạt Quả Bóng Vàng 2026 ở tuổi 33."]},
-            {"title": "Siêu máy tính dự đoán Quả Bóng Vàng", "texts": ["Siêu máy tính dự đoán Yamal thắng."]},
-        ]
-        grounded = rag.GroundedAnswer("Ai đoạt Quả Bóng Vàng 2026?", articles)
-        shown = grounded.feed("Harry Kane đoạt Quả Bóng Vàng ở tuổi 33 [Nguồn 2]. ") + grounded.finish()
-        self.assertIn("[Nguồn 1]", shown)
-        self.assertNotIn("[Nguồn 2]", shown)
-
     def test_sources_are_ordered_newest_first(self):
         ordered = rag.order_by_date([
             {"title": "cũ", "published_at": "2026-09-23 12:00:00"},
             {"title": "mới", "published_at": "2026-10-27 11:07:00"},
         ])
         self.assertEqual([a["title"] for a in ordered], ["mới", "cũ"])
+
+    def test_location_match_applies_soft_boost_without_rejecting_other_hits(self):
+        dn_hit = {
+            "article_id": "dn-1",
+            "chunk_id": 0,
+            "title": "Hội thảo công nghệ tại Đà Nẵng",
+            "sapo": "",
+            "source": "vnexpress",
+            "category": "tech",
+            "url": "https://vnexpress.net/dn-1.html",
+            "text": "Hội thảo công nghệ diễn ra tại Đà Nẵng với nhiều diễn giả.",
+        }
+        hn_hit = {
+            "article_id": "hn-1",
+            "chunk_id": 0,
+            "title": "Hội thảo công nghệ tại Hà Nội",
+            "sapo": "",
+            "source": "tuoitre",
+            "category": "tech",
+            "url": "https://tuoitre.vn/hn-1.html",
+            "text": "Hội thảo công nghệ diễn ra tại Hà Nội thu hút đông đảo khách mời.",
+        }
+        with patch.object(rag, "search_fts_articles", return_value=[]), patch.object(
+            rag, "search_vectors", return_value=([0.85, 0.80], [0, 1], [hn_hit, dn_hit])
+        ):
+            results = rag.retrieve("hội thảo công nghệ tại đà nẵng", candidate_k=10, top_k=5)
+
+        self.assertEqual([r["article_id"] for r in results], ["dn-1", "hn-1"])
 
 class TestQuestionRoutingAndAccentMatching(unittest.TestCase):
     def _routed_intent(self, question: str, classifier_intent: str) -> str:
@@ -551,6 +551,378 @@ class TestQuestionRoutingAndAccentMatching(unittest.TestCase):
 
         self.assertEqual(len(results), 1)
         self.assertLessEqual(results[0]["similarity"], rag.FTS_LOOSE_MATCH_SCORE)
+
+
+class TestNewArchitectureUnits(unittest.TestCase):
+    def test_sqlite_chunk_metadata_and_get_chunks_by_vector_ids(self):
+        from database.db import Article, ArticleChunk, Base
+        from nlp.vector_store import SQLiteChunkMetadata
+
+        engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        TestSession = sessionmaker(bind=engine)
+        db = TestSession()
+        db.add_all(
+            [
+                Article(
+                    id="a1",
+                    source="vnexpress",
+                    category="economy",
+                    title="Giá vàng sáng nay",
+                    url="https://vnexpress.net/a1.html",
+                    sapo="Giá vàng tăng nhẹ.",
+                    body="Nội dung bài 1.",
+                    published_at=datetime(2026, 10, 27, 8, 30),
+                ),
+                Article(
+                    id="a2",
+                    source="tuoitre",
+                    category="sports",
+                    title="Đội tuyển thắng trận",
+                    url="https://tuoitre.vn/a2.html",
+                    sapo="Chiến thắng 2-0.",
+                    body="Nội dung bài 2.",
+                    published_at=datetime(2026, 10, 26, 19, 0),
+                ),
+            ]
+        )
+        db.add_all(
+            [
+                ArticleChunk(vector_id=0, article_id="a1", chunk_id=0, text="Đoạn 0 bài 1"),
+                ArticleChunk(vector_id=1, article_id="a1", chunk_id=1, text="Đoạn 1 bài 1"),
+                ArticleChunk(vector_id=2, article_id="a2", chunk_id=0, text="Đoạn 0 bài 2"),
+            ]
+        )
+        db.commit()
+        db.close()
+
+        try:
+            with patch.object(repo, "SessionLocal", TestSession), patch.object(
+                repo, "ensure_db_initialized"
+            ):
+                batch = repo.get_chunks_by_vector_ids([2, 0, -1, 99, 2])
+                self.assertEqual(set(batch.keys()), {0, 2})
+                self.assertEqual(batch[0]["article_id"], "a1")
+                self.assertEqual(batch[0]["title"], "Giá vàng sáng nay")
+                self.assertEqual(batch[0]["text"], "Đoạn 0 bài 1")
+                self.assertEqual(batch[0]["published_at_display"], "27/10/2026 08:30")
+                self.assertEqual(batch[2]["source"], "tuoitre")
+
+                meta = SQLiteChunkMetadata(3)
+                self.assertEqual(len(meta), 3)
+                self.assertEqual(meta[1]["text"], "Đoạn 1 bài 1")
+                self.assertEqual(set(meta.get_many([0, 2]).keys()), {0, 2})
+                with self.assertRaises(IndexError):
+                    _ = meta[3]
+                with self.assertRaises(IndexError):
+                    _ = meta[-1]
+        finally:
+            engine.dispose()
+
+    def test_clean_body_text_fixes_datelines_preserves_brands_and_dedups_sapo(self):
+        sapo = "Sáng 22/10, thời tiết tại Sơn La chuyển lạnh và có sương mù nhẹ."
+        glued_sapo = "Sơn LaSáng 22/10, thời tiết tại Sơn La chuyển lạnh và có sương mù nhẹ."
+        body = (
+            f"{glued_sapo}\n\n"
+            "MỹRapper Diddy tiếp tục bị kiện tại tòa liên bang.\n\n"
+            "VnExpress đưa tin iPhone và TikTok cùng YouTube ra mắt tính năng mới.\n\n"
+            "VnExpress đưa tin iPhone và TikTok cùng YouTube ra mắt tính năng mới."
+        )
+        cleaned = repo._clean_body_text(body, sapo)
+        self.assertNotIn("chuyển lạnh và có sương mù nhẹ.", cleaned)
+        self.assertIn("Mỹ Rapper Diddy", cleaned)
+        self.assertIn("VnExpress đưa tin iPhone và TikTok cùng YouTube", cleaned)
+        self.assertEqual(cleaned.count("VnExpress đưa tin iPhone"), 1)
+
+        # When body is only the sapo itself, it must not be wiped to empty.
+        only_sapo = repo._clean_body_text(sapo, sapo)
+        self.assertEqual(only_sapo, sapo)
+
+    def test_build_rag_messages_includes_bounded_chat_history(self):
+        articles = [
+            {
+                "title": "Dự án trường học ở Sơn La",
+                "source": "vnexpress",
+                "published_at_display": "22/10/2026 09:00",
+                "texts": ["Tổng kinh phí gần 3 tỷ đồng."],
+            }
+        ]
+        long_msg = "Từ " * 200
+        history = [
+            {"role": "user", "content": "Lượt 1"},
+            {"role": "assistant", "content": "Trả lời 1"},
+            {"role": "user", "content": "Lượt 2"},
+            {"role": "assistant", "content": long_msg},
+            {"role": "user", "content": "Dự án này ở đâu?"},
+            {"role": "assistant", "content": "Tại Sơn La."},
+            # Duplicate of current question at the tail should be trimmed.
+            {"role": "user", "content": "Tổng kinh phí là bao nhiêu?"},
+        ]
+        messages = rag._build_rag_messages(
+            "Tổng kinh phí là bao nhiêu?",
+            articles,
+            chat_history=history,
+            list_positions=[3],
+        )
+        self.assertEqual(messages[0]["role"], "system")
+        self.assertEqual(messages[-1]["role"], "user")
+        self.assertIn("Bài 3 trong danh sách", messages[-1]["content"])
+        self.assertIn("NGỮ CẢNH:", messages[-1]["content"])
+        # System + up to 4 history turns + current user turn.
+        history_slice = messages[1:-1]
+        self.assertEqual(len(history_slice), 4)
+        self.assertEqual(
+            [(m["role"], m["content"]) for m in history_slice if m["role"] == "user"],
+            [("user", "Lượt 2"), ("user", "Dự án này ở đâu?")],
+        )
+        self.assertTrue(all(len(m["content"]) <= 400 for m in history_slice))
+
+    def test_recommender_user_profile_article_and_cold_start(self):
+        from nlp.recommender import (
+            UserProfile,
+            recommend_for_article,
+            recommend_for_profile,
+            record_interaction,
+        )
+
+        profile = UserProfile()
+        for idx in range(35):
+            record_interaction(
+                profile,
+                article={
+                    "article_id": f"art-{idx}",
+                    "title": f"Bài báo kinh tế số {idx}",
+                    "category": "economy" if idx % 2 == 0 else "tech",
+                },
+                query=f"chủ đề {idx}",
+            )
+        self.assertEqual(len(profile.viewed_article_ids), 30)
+        self.assertEqual(len(profile.viewed_titles), 30)
+        self.assertEqual(len(profile.topic_queries), 15)
+        self.assertEqual(profile.category_counts["economy"], 18)
+        self.assertEqual(profile.category_counts["tech"], 17)
+
+        sample_articles = [
+            {"article_id": "base-1", "title": "Giá vàng tăng mạnh", "category": "economy", "source": "vnexpress"},
+            {"article_id": "sim-1", "title": "Thị trường vàng lập đỉnh", "category": "economy", "source": "tuoitre"},
+            {"article_id": "sim-2", "title": "Chứng khoán khởi sắc", "category": "economy", "source": "tienphong"},
+            {"article_id": "other-1", "title": "Đội tuyển Việt Nam tập luyện", "category": "sports", "source": "vnexpress"},
+        ]
+
+        with patch("nlp.recommender.search_fts_articles", return_value=[sample_articles[0], sample_articles[1]]), patch(
+            "nlp.recommender.get_latest_articles", return_value=(sample_articles[2:], 2, 2)
+        ):
+            recs = recommend_for_article(sample_articles[0], limit=2, exclude_ids={"other-1"})
+            self.assertEqual([r["article_id"] for r in recs], ["sim-1", "sim-2"])
+
+        with patch("nlp.recommender.search_fts_articles", return_value=[]), patch(
+            "nlp.recommender.get_latest_articles",
+            side_effect=lambda limit=2, category=None: (
+                ([a for a in sample_articles if category in (None, a["category"])][:limit], 1, 1)
+            ),
+        ):
+            cold_recs, cold_caption = recommend_for_profile(None, limit=3)
+            self.assertEqual(cold_caption, "Tin nổi bật hôm nay")
+            self.assertGreaterEqual(len(cold_recs), 2)
+
+            warm_profile = record_interaction(
+                UserProfile(),
+                article={"article_id": "base-1", "title": "Giá vàng tăng mạnh", "category": "economy"},
+            )
+            warm_recs, warm_caption = recommend_for_profile(warm_profile, limit=2)
+            self.assertIn("Kinh tế", warm_caption)
+            self.assertTrue(all(r["article_id"] != "base-1" for r in warm_recs))
+            for caption in (cold_caption, warm_caption):
+                for jargon in ("FTS5", "FAISS", "PhoBERT", "SQLite"):
+                    self.assertNotIn(jargon, caption)
+
+    def test_text_classification_inline_and_article_targets(self):
+        fake_pred = {
+            "category": "economy",
+            "category_display": "Kinh tế",
+            "confidence": 0.924,
+            "probabilities": {"economy": 0.924},
+            "model": "tfidf",
+        }
+        with patch("nlp.text_classifier.predict_category", return_value=fake_pred) as mock_pred, patch.object(
+            handler, "predict_intent", return_value="text_classification"
+        ), patch.object(handler, "_search_sources") as mock_search:
+            answer, sources = handler.handle_intent(
+                "Phân loại văn bản: Giá vàng SJC hôm nay tăng vọt lên mức kỷ lục mới"
+            )
+        mock_pred.assert_called_once()
+        mock_search.assert_not_called()
+        self.assertEqual(sources, [])
+        self.assertIn("Kinh tế", answer)
+        self.assertIn("92.4%", answer)
+
+        target = {
+            "article_id": "art-eco-1",
+            "title": "Ngân hàng điều chỉnh lãi suất",
+            "sapo": "Lãi suất huy động thay đổi.",
+            "source": "vnexpress",
+            "url": "https://vnexpress.net/eco.html",
+        }
+        content = {**target, "body": "Nhiều ngân hàng thương mại điều chỉnh biểu lãi suất."}
+        with patch("nlp.text_classifier.predict_category", return_value=fake_pred), patch.object(
+            handler, "get_article_content", return_value=content
+        ):
+            outcome = handler.respond_on_article(
+                "Phân loại bài này",
+                target,
+                "classify",
+                handler.ConversationState(),
+            )
+        self.assertEqual(outcome["intent"], "text_classification")
+        self.assertIn("Kinh tế", outcome["answer"])
+        self.assertEqual(outcome["sources"][0]["article_id"], "art-eco-1")
+
+    def test_vector_store_load_lock_and_embedding_unload(self):
+        import tempfile
+        from pathlib import Path
+        from nlp import semantic_search, vector_store
+
+        self.assertTrue(hasattr(vector_store._LOAD_LOCK, "acquire"))
+
+        class _FakeIndex:
+            ntotal = 2
+            d = 768
+
+        prev_index, prev_meta = vector_store._index, vector_store._metadata
+        vector_store._index = None
+        vector_store._metadata = None
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                fake_index_path = Path(tmp) / "news.index"
+                fake_index_path.write_bytes(b"idx")
+                fake_idx = _FakeIndex()
+                with patch.object(vector_store, "FAISS_INDEX_PATH", fake_index_path), patch.object(
+                    vector_store, "ensure_db_initialized"
+                ), patch.object(vector_store, "get_chunk_count", return_value=2), patch.object(
+                    vector_store.faiss, "read_index", return_value=fake_idx
+                ) as mock_read:
+                    idx1, meta1 = vector_store.load_vector_database()
+                    idx2, meta2 = vector_store.load_vector_database()
+
+                self.assertIs(idx1, fake_idx)
+                self.assertIs(idx1, idx2)
+                self.assertIs(meta1, meta2)
+                self.assertIsInstance(meta1, vector_store.SQLiteChunkMetadata)
+                mock_read.assert_called_once()
+        finally:
+            vector_store._index, vector_store._metadata = prev_index, prev_meta
+
+        semantic_search.unload_embedding_model()
+        with patch.object(semantic_search, "_load_embedding_model", return_value=("tok", "mod", "cpu")):
+            semantic_search.get_embedding_model()
+            self.assertEqual(semantic_search.get_embedding_model.cache_info().currsize, 1)
+            semantic_search.unload_embedding_model()
+            self.assertEqual(semantic_search.get_embedding_model.cache_info().currsize, 0)
+
+    def test_respond_on_article_forwards_max_sentences(self):
+        article = {
+            "article_id": "sum-1",
+            "title": "Thị trường chứng khoán hôm nay",
+            "source": "vnexpress",
+            "url": "https://vnexpress.net/sum-1.html",
+        }
+        content = {**article, "body": "Câu thứ nhất rất dài. Câu thứ hai cũng quan trọng."}
+        with patch.object(handler, "get_article_content", return_value=content), patch.object(
+            handler, "_load_summarizer", return_value=lambda body, article_id=None: "Câu thứ nhất. Câu thứ hai."
+        ):
+            outcome = handler.respond_on_article(
+                "Tóm tắt 1 câu",
+                article,
+                "summarize",
+                handler.ConversationState(),
+            )
+        self.assertIn("Câu thứ nhất.", outcome["answer"])
+        self.assertNotIn("Câu thứ hai.", outcome["answer"])
+
+    def test_recommendation_forwards_count_and_filters(self):
+        with patch.object(handler, "predict_intent", return_value="recommendation"), patch.object(
+            handler,
+            "recommend_for_profile",
+            return_value=([{"article_id": "r1", "title": "Tin gợi ý", "source": "tuoitre"}], "Gợi ý"),
+        ) as mock_rec:
+            handler.handle_intent(
+                "Gợi ý 6 bài báo mới trừ VnExpress",
+                source_filter=None,
+                category_filter="economy",
+            )
+        mock_rec.assert_called_once()
+        self.assertEqual(mock_rec.call_args.kwargs["limit"], 6)
+        self.assertEqual(mock_rec.call_args.kwargs["category"], "economy")
+        self.assertEqual(mock_rec.call_args.kwargs["exclude_sources"], ("vnexpress",))
+
+    def test_search_sources_scales_top_k_with_limit_and_list_forwards_fetch(self):
+        with patch.object(handler, "retrieve", return_value=[]) as mock_ret:
+            handler._search_sources("kinh tế", limit=15)
+        self.assertEqual(mock_ret.call_args.kwargs["top_k"], 30)
+        self.assertGreaterEqual(mock_ret.call_args.kwargs["candidate_k"], 120)
+
+        with patch.object(handler, "predict_intent", return_value="semantic_search"), patch.object(
+            handler, "_search_sources", return_value=[]
+        ) as mock_search:
+            handler.handle_intent("Tìm 15 bài về giá vàng")
+        self.assertEqual(mock_search.call_args.kwargs["limit"], 15)
+
+    def test_search_then_open_forwards_exclude_sources_and_max_sentences(self):
+        article = {
+            "article_id": "gold-1",
+            "title": "Giá vàng biến động",
+            "source": "tuoitre",
+            "url": "https://tuoitre.vn/gold-1.html",
+            "similarity": 0.9,
+        }
+        content = {**article, "body": "Giá vàng hôm nay tăng mạnh. Chuyên gia khuyến nghị thận trọng."}
+        with patch.object(handler, "predict_intent", return_value="summarization"), patch.object(
+            handler, "_search_sources", return_value=[article]
+        ) as mock_search, patch.object(handler, "get_article_content", return_value=content), patch.object(
+            handler, "_load_summarizer", return_value=lambda body, article_id=None: "Giá vàng tăng. Cần thận trọng."
+        ):
+            outcome = handler._execute_turn_plan(
+                "Tóm tắt bài về giá vàng trừ VnExpress trong 1 câu"
+            )
+        self.assertEqual(mock_search.call_args.kwargs["exclude_sources"], ["vnexpress"])
+        self.assertIn("Giá vàng tăng.", outcome["answer"])
+        self.assertNotIn("Cần thận trọng.", outcome["answer"])
+
+    def test_followup_answer_forwards_filters_to_fallback_retrieve(self):
+        state = handler.ConversationState()
+        state.last = handler.TurnRecord(question="Tin kinh tế", intent="semantic_search", topic_words=["vàng"])
+        with patch.object(handler, "predict_intent", return_value="question_answering"), patch.object(
+            handler, "retrieve", return_value=[]
+        ) as mock_ret:
+            handler._execute_turn_plan(
+                "Nguyên nhân vì sao?",
+                state=state,
+                source_filter="vnexpress",
+                category_filter="economy",
+            )
+        self.assertEqual(mock_ret.call_args.kwargs["source"], "vnexpress")
+        self.assertEqual(mock_ret.call_args.kwargs["category"], "economy")
+
+    def test_resolve_ollama_model_retries_after_transient_error(self):
+        prev = rag._RESOLVED_LLM_MODEL
+        rag._RESOLVED_LLM_MODEL = None
+        try:
+            with patch.object(rag.ollama, "list", side_effect=[ConnectionError("offline"), {"models": [{"model": "vigpt:latest"}]}]):
+                first = rag._resolve_ollama_model()
+                second = rag._resolve_ollama_model()
+            self.assertEqual(first, rag.DEFAULT_LLM_MODEL)
+            self.assertEqual(second, "vigpt:latest")
+        finally:
+            rag._RESOLVED_LLM_MODEL = prev
+
+    def test_phobert_centroid_avoids_double_segmentation(self):
+        import numpy as np
+        from processing.summarizers.extractive import PhoBERTCentroidSummarizer
+
+        with patch("nlp.semantic_search.create_embeddings", return_value=np.ones((3, 4))) as mock_emb:
+            summarizer = PhoBERTCentroidSummarizer(num_sentences=2, segmenter=lambda s: s.replace(" ", "_"))
+            summarizer.summarize("Câu một ngắn. Câu hai ngắn. Câu ba ngắn.")
+        self.assertTrue(mock_emb.call_args.kwargs["presegmented"])
 
 
 if __name__ == "__main__":

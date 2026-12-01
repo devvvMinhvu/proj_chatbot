@@ -29,14 +29,20 @@ class AppViT5Summarizer(Summarizer):
         return summarize(text)
 
     def describe(self) -> dict[str, Any]:
+        from config import PROJECT_ROOT, VIT5_MODEL_DIR
         from processing import summarizer as app_summarizer
+        from processing.chunking import DEFAULT_CHUNK_OVERLAP, DEFAULT_CHUNK_SIZE
 
+        try:
+            model_path = VIT5_MODEL_DIR.resolve().relative_to(PROJECT_ROOT.resolve()).as_posix()
+        except ValueError:
+            model_path = str(VIT5_MODEL_DIR)
         return {
             **super().describe(),
-            "model": "models/vit5_summarization",
+            "model": model_path,
             "strategy": (
-                f"first {app_summarizer.MAX_SUMMARY_CHUNKS} chunks of 400 words "
-                "(overlap 50), summarized in one batch, summaries joined"
+                f"first {app_summarizer.MAX_SUMMARY_CHUNKS} chunks of {DEFAULT_CHUNK_SIZE} words "
+                f"(overlap {DEFAULT_CHUNK_OVERLAP}), summarized in one batch, summaries joined"
             ),
             "max_summary_chunks": app_summarizer.MAX_SUMMARY_CHUNKS,
             "max_input_tokens": app_summarizer.MAX_INPUT_TOKENS,
@@ -46,10 +52,9 @@ class AppViT5Summarizer(Summarizer):
     def close(self) -> None:
         from processing import summarizer as app_summarizer
 
-        app_summarizer._get_summarizer_model.cache_clear()
+        app_summarizer.unload_summarizer_model()
         with app_summarizer._SUMMARY_CACHE_LOCK:
             app_summarizer._SUMMARY_CACHE.clear()
-        _empty_cuda_cache()
 
 
 def _collapse_whitespace(text: str) -> str:

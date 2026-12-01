@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import argparse
+from pathlib import Path
+
 import joblib
 import pandas as pd
 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -13,11 +16,12 @@ from sklearn.pipeline import Pipeline
 from config import INTENT_DATASET_PATH, INTENT_MODEL_PATH
 
 
-def load_dataset():
-    if not INTENT_DATASET_PATH.exists():
-        raise FileNotFoundError(f"Không tìm thấy file dữ liệu: {INTENT_DATASET_PATH}")
+def load_dataset(data_path: Path = INTENT_DATASET_PATH):
+    data_path = Path(data_path)
+    if not data_path.exists():
+        raise FileNotFoundError(f"Không tìm thấy file dữ liệu: {data_path}")
 
-    df = pd.read_csv(INTENT_DATASET_PATH, encoding="utf-8")
+    df = pd.read_csv(data_path, encoding="utf-8")
     required_columns = {"text", "intent"}
     if not required_columns.issubset(df.columns):
         raise ValueError("CSV phải có hai cột: text và intent.")
@@ -38,7 +42,7 @@ def load_dataset():
     return df
 
 
-def create_model():
+def create_model(alpha: float = 0.3):
     return Pipeline(
         [
             (
@@ -51,14 +55,21 @@ def create_model():
             ),
             (
                 "naive_bayes",
-                MultinomialNB(alpha=0.3),
+                MultinomialNB(alpha=alpha),
             ),
         ]
     )
 
 
-def main():
-    df = load_dataset()
+def train_intent_classifier(
+    data_path: Path = INTENT_DATASET_PATH,
+    model_path: Path = INTENT_MODEL_PATH,
+    *,
+    test_size: float = 0.2,
+    random_state: int = 42,
+    alpha: float = 0.3,
+) -> Path:
+    df = load_dataset(data_path=data_path)
 
     print("Số mẫu:", len(df))
     print("\nSố mẫu mỗi ý định:")
@@ -70,12 +81,12 @@ def main():
     X_train, X_test, y_train, y_test = train_test_split(
         X,
         y,
-        test_size=0.2,
-        random_state=42,
+        test_size=test_size,
+        random_state=random_state,
         stratify=y,
     )
 
-    evaluation_model = create_model()
+    evaluation_model = create_model(alpha=alpha)
     evaluation_model.fit(X_train, y_train)
     y_pred = evaluation_model.predict(X_test)
 
@@ -100,17 +111,37 @@ def main():
         print(f"Nhãn thật: {actual}")
         print(f"Dự đoán:   {predicted} [{status}]")
 
-    final_model = create_model()
+    final_model = create_model(alpha=alpha)
     final_model.fit(X, y)
 
-    INTENT_MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump(final_model, INTENT_MODEL_PATH)
+    model_path = Path(model_path)
+    model_path.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(final_model, model_path)
 
     print("\n" + "=" * 60)
     print("ĐÃ LƯU MÔ HÌNH")
-    print(INTENT_MODEL_PATH)
+    print(model_path)
     print("=" * 60)
+    return model_path
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Huấn luyện mô hình phân loại ý định (TF-IDF + Naive Bayes).")
+    parser.add_argument("--data", type=Path, default=INTENT_DATASET_PATH, help="Đường dẫn file CSV huấn luyện.")
+    parser.add_argument("--output", type=Path, default=INTENT_MODEL_PATH, help="Đường dẫn file .joblib đầu ra.")
+    parser.add_argument("--test-size", type=float, default=0.2, help="Tỷ lệ tập kiểm thử (mặc định: 0.2).")
+    parser.add_argument("--seed", type=int, default=42, help="Random seed chia dữ liệu (mặc định: 42).")
+    parser.add_argument("--alpha", type=float, default=0.3, help="Tham số smoothing alpha của MultinomialNB.")
+    args = parser.parse_args(argv)
+    train_intent_classifier(
+        data_path=args.data,
+        model_path=args.output,
+        test_size=args.test_size,
+        random_state=args.seed,
+        alpha=args.alpha,
+    )
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

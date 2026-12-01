@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from functools import lru_cache
+import gc
 import hashlib
 import threading
 from typing import Any
@@ -31,12 +32,33 @@ _SUMMARY_CACHE: OrderedDict[str, str] = OrderedDict()
 _SUMMARY_CACHE_LOCK = threading.Lock()
 
 
-@lru_cache(maxsize=1)
-def _get_summarizer_model() -> tuple[Any, Any, torch.device]:
-    """Load ViT5 tokenizer and model lazily on first summarization request."""
-    if not VIT5_MODEL_DIR.is_dir():
-        raise FileNotFoundError(f"Không tìm thấy mô hình ViT5 tại: {VIT5_MODEL_DIR}")
+def unload_summarizer_model() -> None:
+    """Clear cached ViT5 summarizer model and release CUDA memory if available."""
+    _get_summarizer_model.cache_clear()
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
+
+def _unload_competing_models() -> None:
+    try:
+        from nlp.semantic_search import unload_embedding_model
+
+        unload_embedding_model()
+    except Exception:
+        pass
+    try:
+        from nlp.text_classifier import unload_topic_classifier
+
+        unload_topic_classifier()
+    except Exception:
+        pass
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
+def _load_summarizer_model() -> tuple[Any, Any, torch.device]:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     tokenizer = AutoTokenizer.from_pretrained(
         str(VIT5_MODEL_DIR),
@@ -53,6 +75,24 @@ def _get_summarizer_model() -> tuple[Any, Any, torch.device]:
     model.eval()
     print(f"[SUMMARIZER] Device: {device}")
     return tokenizer, model, device
+
+
+@lru_cache(maxsize=1)
+def _get_summarizer_model() -> tuple[Any, Any, torch.device]:
+    """Load ViT5 tokenizer and model lazily on first summarization request."""
+    if not VIT5_MODEL_DIR.is_dir():
+        raise FileNotFoundError(f"Không tìm thấy mô hình ViT5 tại: {VIT5_MODEL_DIR}")
+
+    try:
+        return _load_summarizer_model()
+    except MemoryError:
+        _unload_competing_models()
+        return _load_summarizer_model()
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1455:
+            raise
+        _unload_competing_models()
+        return _load_summarizer_model()
 
 
 def _summary_cache_key(text: str, article_id: str | None = None) -> str:
@@ -83,7 +123,11 @@ def summarize_chunks_batch(chunks: list[str]) -> list[str]:
     inputs = {key: value.to(device) for key, value in inputs.items()}
 
     with torch.inference_mode():
-        outputs = model.generate(**inputs, **GENERATION_KWARGS)
+        if device.type == "cuda":
+            with torch.autocast(device_type="cuda"):
+                outputs = model.generate(**inputs, **GENERATION_KWARGS)
+        else:
+            outputs = model.generate(**inputs, **GENERATION_KWARGS)
 
     decoded = tokenizer.batch_decode(outputs, skip_special_tokens=True)
     results = [""] * len(chunks)
