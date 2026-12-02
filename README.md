@@ -1,156 +1,97 @@
-# Trợ lý đọc báo thông minh
+# Trợ lý đọc báo thông minh (nhánh `notebook`)
 
-Trợ lý hỏi đáp tin tức tiếng Việt trên Streamlit. Ứng dụng tìm kiếm, tóm tắt, phân loại và trả lời câu hỏi về các bài báo từ **VnExpress**, **Tuổi Trẻ** và **Tiền Phong**, bằng văn bản hoặc giọng nói.
+Trợ lý hỏi đáp tin tức tiếng Việt chạy trên GPU của Google Colab, với dữ liệu từ **VnExpress**, **Tuổi Trẻ** và
+**Tiền Phong**. Nhánh này thay hệ thống quy tắc ở `main` bằng một gói `newsbot` cấu hình hoàn toàn bằng YAML:
 
-- **Tìm kiếm kết hợp:** tìm theo từ khóa (SQLite FTS5) và theo ngữ nghĩa (PhoBERT + FAISS).
-- **Hỏi đáp có nguồn:** câu trả lời do mô hình ngôn ngữ chạy cục bộ qua Ollama sinh ra, dựa trên các đoạn bài báo tìm được.
-- **Tóm tắt bài báo** bằng ViT5, **phân loại chủ đề** và **gợi ý bài nên đọc**.
-- **Ba chế độ tương tác:** gõ văn bản, nhấn để nói, và hội thoại rảnh tay (tự nhận biết khi bạn ngừng nói và đọc câu trả lời).
+- **Tìm kiếm kết hợp:** BM25 (âm tiết + cặp âm tiết) và vector `BAAI/bge-m3` trong FAISS, gộp bằng Reciprocal Rank
+  Fusion, xếp hạng lại bằng `BAAI/bge-reranker-v2-m3`.
+- **Chatbot do LLM điều phối:** mỗi tin nhắn được LLM (mặc định `qwen3:8b` qua Ollama) đọc trong ngữ cảnh hội thoại và
+  chuyển thành một kế hoạch JSON: tìm kiếm, tin mới, hỏi đáp, tóm tắt, so sánh, phân loại, gợi ý… Tên báo và chuyên
+  mục lấy từ dữ liệu; "bài số 2", "bài này", "tuần trước", "trừ VnExpress" do mô hình hiểu, không có danh sách cụm từ.
+- **Trả lời có dẫn nguồn** `[1]`, `[2]` dựa trên các đoạn bài báo tìm được.
+- **Tóm tắt** bằng LLM (hoặc ViT5), **phân loại chủ đề** bằng hồi quy logistic trên vector bài báo, **gợi ý bài** theo
+  vector với MMR để đa dạng.
+- **Bộ đánh giá QA / truy xuất:** LLM soạn câu hỏi – đáp án – câu bằng chứng, bộ lọc tự động, nhóm kiểm tra trên bảng
+  tính; đo Recall@k, MRR, nDCG, Exact Match, F1 và chấm bằng LLM.
+- **Giao diện Streamlit** (gõ chữ hoặc nhấn để nói, đọc to câu trả lời), chạy trên Colab qua cổng proxy của Colab.
 
-## Yêu cầu
+## Chạy trên Colab
 
-- **Python 3.12**
-- **[Ollama](https://ollama.com/download)** để chạy mô hình ngôn ngữ cục bộ
-- **Kết nối Internet** khi tải mô hình lần đầu và khi dùng giọng nói (nhận dạng giọng nói dùng dịch vụ của Google)
-- **GPU NVIDIA** (không bắt buộc): tăng tốc tóm tắt và tìm kiếm ngữ nghĩa; 4 GB VRAM là đủ
+1. Mở [`notebooks/newsbot_colab.ipynb`](https://colab.research.google.com/github/devvvMinhvu/proj_chatbot/blob/notebook/notebooks/newsbot_colab.ipynb)
+   và chọn *Runtime → Change runtime type → T4 GPU*.
+2. Đặt `news.jsonl` (từ bộ thu thập) vào `Google Drive/MyDrive/newsbot/`, hoặc tải lên khi ô **Dữ liệu** hỏi.
+3. Chạy lần lượt các ô. Chỉ mục, bộ phân loại, bộ câu hỏi và báo cáo được lưu trong thư mục Drive đó.
+4. Ô cuối mở giao diện chatbot.
 
-## Cài đặt
+### Từ dòng lệnh (Colab CLI)
 
-### 1. Môi trường Python
-
-```bash
-python -m venv .venv
-# Windows
-.venv\Scripts\activate
-# macOS / Linux
-source .venv/bin/activate
-
-pip install -r requirements.txt
-```
-
-Muốn dùng GPU, cài PyTorch bản CUDA **trước** rồi mới cài `requirements.txt`:
+[`google-colab-cli`](https://github.com/googlecolab/google-colab-cli) chạy trên Linux/macOS (trên Windows: dùng WSL).
 
 ```bash
-pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/cu118
-pip install -r requirements.txt
+colab new -s nb --gpu T4
+colab upload -s nb news.jsonl.gz /content/newsbot_data/news.jsonl.gz
+colab exec -s nb -f notebooks/newsbot_colab.ipynb     # hoặc một script .py
+colab stop -s nb
 ```
-
-### 2. Tải mô hình
-
-Ứng dụng đọc PhoBERT và ViT5 từ thư mục `models/` và không tự tải hai mô hình này. Tải một lần bằng lệnh sau (khoảng 1,4 GB):
-
-```bash
-python -c "from transformers import AutoTokenizer, AutoModel, AutoModelForSeq2SeqLM; m='vinai/phobert-base'; AutoTokenizer.from_pretrained(m).save_pretrained('models/phobert'); AutoModel.from_pretrained(m).save_pretrained('models/phobert'); m='VietAI/vit5-base-vietnews-summarization'; AutoTokenizer.from_pretrained(m).save_pretrained('models/vit5_summarization'); AutoModelForSeq2SeqLM.from_pretrained(m).save_pretrained('models/vit5_summarization')"
-```
-
-| Mô hình | Dùng để | Thư mục |
-|---|---|---|
-| [`vinai/phobert-base`](https://huggingface.co/vinai/phobert-base) | Vector ngữ nghĩa cho tìm kiếm | `models/phobert/` |
-| [`VietAI/vit5-base-vietnews-summarization`](https://huggingface.co/VietAI/vit5-base-vietnews-summarization) | Tóm tắt bài báo | `models/vit5_summarization/` |
-| Giọng đọc Piper tiếng Việt | Đọc câu trả lời | `models/piper/`, **tự tải** lần đầu đọc |
-
-Tải mô hình ngôn ngữ cho Ollama:
-
-```bash
-ollama pull sailor2:1b
-```
-
-Muốn dùng mô hình khác, tải nó bằng `ollama pull` rồi đặt biến môi trường `LLM_MODEL` (xem [Cấu hình](#cấu-hình)).
-
-### 3. Chuẩn bị dữ liệu
-
-Chạy lần lượt từ thư mục gốc của dự án. Bước thu thập mất nhiều thời gian nhất.
-
-```bash
-# Thu thập bài báo vào data/news.jsonl, rồi bổ sung toàn văn còn thiếu
-python -m crawler.process
-python -m crawler.postprocess
-
-# Nhập vào SQLite (data/news.db) và lập chỉ mục tìm kiếm toàn văn
-python -m database.import_jsonl
-
-# Tạo chỉ mục vector FAISS (data/vector_db/)
-python -m nlp.vector_store
-
-# Thống kê từ khóa dùng khi đọc câu hỏi (không bắt buộc; nếu bỏ qua,
-# ứng dụng tự tạo ở câu hỏi đầu tiên, mất khoảng 3–4 phút)
-python -m nlp.keyword_stats
-```
-
-### 4. Huấn luyện bộ phân loại chủ đề
-
-Bộ phân loại ý định đã có sẵn trong `data/intent_classifier.joblib`. Bộ phân loại chủ đề bài báo cần huấn luyện từ dữ liệu vừa thu thập.
-
-Mọi bộ phân loại dùng chung một cách chia dữ liệu phân tầng **70/15/15** (`nlp/data_split.py`): 70% để huấn luyện, 15% để chọn siêu tham số (hoặc epoch tốt nhất với PhoBERT), 15% để kiểm thử. TF-IDF và PhoBERT được kiểm thử trên cùng một tập bài báo.
-
-```bash
-# Bắt buộc: TF-IDF + Logistic Regression, chạy nhanh
-python -m nlp.train_text_classifier
-
-# Không bắt buộc: PhoBERT tinh chỉnh, chính xác hơn, nên có GPU.
-# Khi có mô hình này, ứng dụng dùng nó thay cho TF-IDF.
-python -m nlp.train_phobert_classifier
-```
-
-Nếu sửa `data/intent_dataset.csv`, huấn luyện lại bộ phân loại ý định bằng `python -m nlp.train_intent_classifier`.
-
-## Chạy ứng dụng
-
-Đảm bảo Ollama đang chạy, rồi:
-
-```bash
-streamlit run app.py
-```
-
-Mở `http://localhost:8501` và chọn chế độ ở thanh bên:
-
-- **Văn bản:** gõ câu hỏi, tên nhân vật, chủ đề, hoặc lệnh như "tóm tắt bài số 1".
-- **Nhấn để nói:** ghi âm một câu hỏi rồi gửi.
-- **Hội thoại rảnh tay:** bật **Micro** rồi nói tự nhiên; câu trả lời được đọc to. Trình duyệt sẽ hỏi quyền dùng micro.
 
 ## Cấu hình
 
-Các tùy chọn đặt qua biến môi trường. Tất cả đều có giá trị mặc định nên không bắt buộc.
-
-| Biến | Mặc định | Ý nghĩa |
-|---|---|---|
-| `LLM_MODEL` | `sailor2:1b` | Mô hình Ollama dùng để trả lời |
-| `TTS_VOICE` | `vi_VN-csa-voice-piper-v3-medium` | Giọng đọc Piper |
-| `TTS_HF_REPO` | `CakeByVPBank/piper-pgl-v4-vi_VN-version39_epoch39` | Kho Hugging Face chứa giọng đọc |
-| `TTS_SPEAKER_ID` | `1` | Người đọc trong mô hình giọng |
-| `VOICE_SERVER_USE_STUN` | `0` | Đặt `1` khi máy chủ chạy ở máy khác với trình duyệt (sau NAT) |
-| `VOICE_END_SILENCE_SECONDS` | `1.6` | Khoảng lặng (giây) để coi là đã nói xong |
-| `VOICE_VAD_RMS_THRESHOLD` | `450` | Ngưỡng âm lượng để bắt đầu nhận giọng nói |
-
-Giao diện (màu, phông chữ, chế độ sáng/tối) cấu hình trong `.streamlit/config.toml`.
-
-## Kiểm thử và đánh giá
+Mọi mô hình, đường dẫn và tham số nằm trong [`configs/default.yaml`](configs/default.yaml). Không cần sửa code để đổi:
 
 ```bash
-# Kiểm thử đơn vị
-python -m unittest discover -s tests
-
-# Đánh giá các thành phần: ý định, chủ đề, truy xuất, hỏi đáp, tóm tắt
-python evaluate_all_models.py
-
-# So sánh các mô hình tóm tắt (Lead-k, TextRank, PhoBERT, ViT5, mT5)
-python -m evaluation.summarization_benchmark --limit 200
+NEWSBOT_CONFIG=configs/a100.yaml          # thêm file YAML ghi đè (phân cách bằng dấu phẩy)
+NEWSBOT__llm__model=sailor2:8b            # ghi đè một giá trị: NEWSBOT__mục__khóa
+NEWSBOT_DATA_ROOT=/content/drive/MyDrive/newsbot
 ```
 
-Kết quả đánh giá lưu trong `reports/`. Thêm `--help` sau mỗi lệnh để xem các tùy chọn.
+| Thành phần | Mặc định (T4) | Gợi ý thay thế |
+|---|---|---|
+| LLM trò chuyện | `qwen3:8b` (Ollama, 4-bit) | `sailor2:8b`, `gemma3:12b`, máy chủ OpenAI-compatible (`llm.backend: openai`) |
+| LLM soạn/chấm bộ đánh giá | `qwen3:14b` | `sailor2:20b` trên GPU lớn |
+| Vector | `BAAI/bge-m3` | `AITeamVN/Vietnamese_Embedding`, `Qwen/Qwen3-Embedding-0.6B` |
+| Xếp hạng lại | `BAAI/bge-reranker-v2-m3` | `AITeamVN/Vietnamese_Reranker` |
+| Tóm tắt | LLM | `vit5` (`VietAI/vit5-base-vietnews-summarization`), `lead` |
 
-## Cấu trúc thư mục
+Đổi mô hình vector hoặc cách chia đoạn thì chỉ mục tự báo cần xây lại.
 
-| Thư mục | Nội dung |
+## Lệnh
+
+```bash
+pip install -r requirements.txt
+python -m newsbot.cli info                    # cấu hình và đường dẫn dữ liệu
+python -m newsbot.cli setup --eval-models     # khởi động Ollama, tải mô hình
+python -m newsbot.cli build-index
+python -m newsbot.cli train-classifier
+python -m newsbot.cli ask "Tin mới về giá vàng" "Tóm tắt bài số 1"
+python -m newsbot.cli draft-evalset --n 300
+python -m newsbot.cli evaluate
+python -m newsbot.cli summarization-benchmark -- --limit 200 --systems lead,textrank,phobert,vit5,llm
+python -m newsbot.train_phobert               # PhoBERT tinh chỉnh so với TF-IDF (McNemar)
+streamlit run app.py
+python -m unittest discover -s tests
+```
+
+## Bộ đánh giá QA / truy xuất
+
+1. `draft-evalset` lấy mẫu đoạn văn đều theo báo × chuyên mục; LLM soạn câu hỏi tự đứng được, đáp án ngắn và câu bằng
+   chứng chép nguyên văn. Bộ lọc loại câu có bằng chứng không nằm trong đoạn, đáp án không nằm trong bằng chứng, câu
+   hỏi chép lại bằng chứng, câu hỏi phụ thuộc "bài báo này", và câu trùng lặp (`eval/draft_stats.json` ghi lý do).
+2. Nhóm mở `eval/qa_review.csv` (Google Sheets), điền `verified` = 1/0, sửa ở `corrected_question`/`corrected_answer`.
+3. `evaluate` chỉ dùng câu `verified = 1` (khi có) và ghi `reports/eval-<thời gian>/summary.md`:
+   - truy xuất cho từng hệ thống (`bm25`, `dense`, `hybrid`, `hybrid_rerank`): Recall@1/3/5/10, MRR@10, nDCG@10
+     theo bài, và Recall@k theo đoạn chứa câu bằng chứng;
+   - hỏi đáp qua toàn bộ chatbot: Exact Match, F1 theo âm tiết, tỉ lệ chứa đáp án, tỉ lệ trích đúng bài gốc, và
+     tỉ lệ đúng do LLM chấm.
+
+## Cấu trúc
+
+| Đường dẫn | Nội dung |
 |---|---|
-| `app.py` | Ứng dụng Streamlit |
-| `config/` | Đường dẫn và cấu hình chung |
+| `configs/` | Cấu hình YAML |
+| `newsbot/` | Dữ liệu, chia đoạn, chỉ mục, truy xuất, LLM, trợ lý, tóm tắt, phân loại, gợi ý |
+| `newsbot/eval/` | Bộ câu hỏi, độ đo, benchmark tóm tắt, kiểm định ý nghĩa |
+| `newsbot/summarizers/` | Các hệ thống tóm tắt được so sánh |
+| `notebooks/` | Notebook Colab |
 | `crawler/` | Thu thập bài báo |
-| `database/` | Cơ sở dữ liệu SQLite và tìm kiếm toàn văn |
-| `nlp/` | Tìm kiếm ngữ nghĩa, phân loại ý định và chủ đề, xử lý hội thoại, gợi ý bài báo |
-| `rag/` | Truy xuất và sinh câu trả lời |
-| `processing/` | Chia đoạn, tách câu, tóm tắt |
-| `voice/` | Nhận dạng giọng nói, phát hiện lời nói, đọc câu trả lời |
-| `evaluation/` | Độ đo và benchmark tóm tắt |
-| `tests/` | Kiểm thử đơn vị |
-| `data/`, `models/`, `reports/` | Dữ liệu, mô hình và kết quả tạo ra khi chạy (không nằm trong git, trừ bộ phân loại ý định) |
+| `voice/` | Nhận dạng giọng nói và đọc câu trả lời (Piper) |
+| `app.py` | Giao diện Streamlit |

@@ -1,9 +1,6 @@
 [runner]
-# Streamlit runs a full gc.collect() after every script run by default. Hands-free
-# mode reruns a fragment every 0.5 s, and with torch/transformers loaded each full
-# collection takes ~0.2 s while holding the GIL. That pegged one CPU core and
-# starved streamlit-webrtc's event loop until the microphone connection dropped.
-# Python's own automatic garbage collection still runs normally.
+# Skip the full gc.collect() Streamlit runs after every script run; with torch
+# loaded each collection holds the GIL for ~0.2 s. Python's own GC still runs.
 postScriptGC = false
 
 [browser]
