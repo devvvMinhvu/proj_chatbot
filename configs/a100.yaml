@@ -1,11 +1,11 @@
 # Larger models for an A100/H100 runtime:  NEWSBOT_CONFIG=configs/a100.yaml
 llm:
-  model: qwen3:14b
+  model: sailor2:20b
   num_ctx: 16384
 eval_set:
   generator_model: qwen3:32b
 evaluation:
-  judge_model: qwen3:32b
+  judge_model: gemma3:27b
 embedding:
   batch_size: 128
   dtype: bfloat16

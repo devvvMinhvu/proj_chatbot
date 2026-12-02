@@ -126,6 +126,17 @@ def render_cards(articles: list[dict[str, Any]], key: str, *, numbered: bool = T
                     st.link_button("Bài gốc", article["url"], icon=":material/open_in_new:", type="tertiary")
 
 
+def render_followups(message: dict[str, Any]) -> None:
+    questions = message.get("followups") or []
+    if not questions:
+        return
+    with st.container(horizontal=True, wrap=True, gap="small"):
+        for n, question in enumerate(questions):
+            if st.button(question, key=f"fu-{message['id']}-{n}", icon=":material/subdirectory_arrow_right:",
+                         type="secondary"):
+                queue_message(question, st.session_state.get("auto_read", False))
+
+
 def render_message(message: dict[str, Any], latest: bool) -> None:
     with st.chat_message(message["role"], avatar=":material/person:" if message["role"] == "user" else ":material/auto_stories:"):
         if message.get("text"):
@@ -183,6 +194,8 @@ def run_pending() -> None:
             reply.text = text if isinstance(text, str) else "".join(map(str, text))
             bot.finish(pending["text"], reply, state)
             message.update(text=reply.text, articles=reply.articles, kind=reply.kind)
+            if SETTINGS.chat.followups:
+                message["followups"] = bot.followups(pending["text"], reply, state)
             if reply.kind == "article" and reply.articles:
                 article_dialog(reply.articles[0]["article_id"])
         except Exception as exc:
@@ -243,8 +256,9 @@ with st.sidebar:
 
 if not chat["messages"] and "pending" not in st.session_state:
     st.subheader("Hôm nay bạn muốn đọc gì?", anchor=False)
-    starters = ["Tin mới nhất hôm nay", "Giá vàng gần đây biến động thế nào?",
-                "Tóm tắt tin công nghệ nổi bật", "Gợi ý vài bài đáng đọc"]
+    starters = ["Hôm nay có tin gì đáng chú ý?", "Giá vàng gần đây biến động thế nào?",
+                "Giải thích vì sao lãi suất ảnh hưởng tới giá vàng", "Tóm tắt tin công nghệ nổi bật",
+                "Gợi ý vài bài đáng đọc"]
     with st.container(horizontal=True, wrap=True, gap="small"):
         for n, prompt in enumerate(starters):
             if st.button(prompt, key=f"starter-{n}"):
@@ -253,6 +267,8 @@ if not chat["messages"] and "pending" not in st.session_state:
 latest_with_articles = max((i for i, m in enumerate(chat["messages"]) if m.get("articles")), default=-1)
 for i, message in enumerate(chat["messages"]):
     render_message(message, latest=i == latest_with_articles)
+if chat["messages"] and chat["messages"][-1]["role"] == "assistant" and "pending" not in st.session_state:
+    render_followups(chat["messages"][-1])
 
 run_pending()
 
@@ -273,5 +289,5 @@ if mode == MODES[1]:
         except SpeechRecognitionError as exc:
             st.warning(str(exc))
 
-if prompt := st.chat_input("Hỏi về tin tức, tên nhân vật, chủ đề, hoặc 'tóm tắt bài số 1'..."):
+if prompt := st.chat_input("Trò chuyện, hỏi tin tức, nhờ giải thích hoặc 'tóm tắt bài số 1'..."):
     queue_message(prompt, st.session_state.get("auto_read", False))

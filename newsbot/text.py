@@ -54,6 +54,15 @@ def overlap_ratio(a: str, b: str) -> float:
     return sum((ca & cb).values()) / total if total else 0.0
 
 
+def bigram_overlap(a: str, b: str) -> float:
+    """Share of ``a``'s syllable bigrams that also occur in ``b``: how much wording a question copies from a
+    passage. High values make retrieval easy for lexical matching, so evaluation reports results by this."""
+    sa, sb = syllables(a), syllables(b)
+    pairs_a = list(zip(sa, sa[1:]))
+    pairs_b = set(zip(sb, sb[1:]))
+    return sum(p in pairs_b for p in pairs_a) / len(pairs_a) if pairs_a else 0.0
+
+
 @dataclass
 class Chunk:
     chunk_id: int

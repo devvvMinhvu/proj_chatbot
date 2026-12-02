@@ -19,7 +19,7 @@ from newsbot.eval.qa_metrics import (
 )
 from newsbot.eval.qa_set import DraftItem, check_item
 from newsbot.retrieval import Retriever, rrf, top_k
-from newsbot.text import bm25_tokens, chunk_text, fold, overlap_ratio
+from newsbot.text import bigram_overlap, bm25_tokens, chunk_text, fold, overlap_ratio
 
 ARTICLES = [
     {"id": "a1", "source": "vnexpress", "category": "economy", "title": "Giá vàng tăng mạnh",
@@ -122,6 +122,13 @@ class EvalItemFilterTests(unittest.TestCase):
     def test_good_item_passes(self):
         self.assertIsNone(self.check())
 
+    def test_copied_wording_and_unanswerable_items(self):
+        copied = "Giá vàng miếng SJC tăng bao nhiêu triệu đồng mỗi lượng trong phiên sáng nay?"
+        self.assertGreater(bigram_overlap(copied, self.PASSAGE), 0.6)
+        self.assertEqual(self.check(question=copied), "question copies the passage")
+        unanswerable = DraftItem(question="Ngân hàng Nhà nước sẽ đấu thầu bao nhiêu tấn vàng vào tháng tới?")
+        self.assertIsNone(check_item(unanswerable, self.PASSAGE, get_settings(), answerable=False))
+
     def test_bad_items_are_dropped_with_a_reason(self):
         self.assertEqual(self.check(evidence="Một câu không có trong bài."), "evidence not copied from passage")
         self.assertEqual(self.check(answer="5 triệu đồng"), "answer not in evidence")
@@ -200,6 +207,13 @@ class FakeLLM:
         self.messages.append(messages)
         yield "Giá vàng tăng 2 triệu đồng mỗi lượng [1]."
 
+    def structured(self, messages, schema, **kwargs):
+        self.messages.append(messages)
+        if schema.__name__ == "Followups":
+            return schema(questions=["Vì sao giá vàng tăng?", "vì sao giá vàng tăng?", "Ai đấu thầu vàng?",
+                                     "Giá vàng tăng bao nhiêu?", "Tóm tắt bài 1"])
+        return schema(reason="khớp đáp án", verdict="correct")
+
 
 class AssistantTests(unittest.TestCase):
     def setUp(self):
@@ -232,6 +246,36 @@ class AssistantTests(unittest.TestCase):
         self.assertEqual(self.bot.check_plan(plan, "Tiền đạo người Indonesia cao bao nhiêu?", self.state).action,
                          "answer")
 
+    def test_lists_are_narrated_and_chat_streams(self):
+        reply = self.bot.run_action("latest", self.state)
+        self.assertEqual(reply.kind, "list")
+        self.assertTrue("".join(reply.chunks()))
+        self.assertIn("DANH SÁCH", self.bot.llm.messages[-1][-1]["content"])
+        reply = self.bot.execute(self.bot.Plan(action="chat"), "Cảm ơn bạn nhé", self.state)
+        self.assertTrue("".join(reply.chunks()))
+        self.assertEqual(self.bot.llm.messages[-1][-1], {"role": "user", "content": "Cảm ơn bạn nhé"})
+
+    def test_explain_uses_the_explain_prompt(self):
+        with patch("newsbot.models.get_embedder", return_value=FakeEmbedder()),              patch.object(self.bot.retriever, "rerank", side_effect=lambda q, c: [(p, 1.0) for p in c]):
+            reply = self.bot.execute(self.bot.Plan(action="explain", query="Vì sao giá vàng biến động?"), "", self.state)
+            "".join(reply.chunks())
+        self.assertIn("Giải thích", self.bot.llm.messages[-1][0]["content"])
+        self.assertEqual(reply.sources[0]["article_id"], "a1")
+
+    def test_followups_are_deduplicated_and_capped(self):
+        reply = self.bot.run_action("latest", self.state)
+        "".join(reply.chunks())
+        questions = self.bot.followups("Vì sao giá vàng tăng?", reply, self.state)
+        self.assertEqual(questions, ["Ai đấu thầu vàng?", "Giá vàng tăng bao nhiêu?", "Tóm tắt bài 1"])
+
+    def test_classifying_a_corpus_article_reports_its_label(self):
+        self.bot.run_action("latest", self.state)
+        with patch("newsbot.classify.predict_vector",
+                   return_value={"category": "sports", "category_label": "Thể thao", "confidence": 1.0}):
+            reply = self.bot.execute(self.bot.Plan(action="classify", article_refs=[1]), "Phân loại bài 1", self.state)
+        self.assertIn("(theo báo)", reply.text)
+        self.assertNotIn("%", reply.text)
+
     def test_latest_then_numbered_reference(self):
         reply = self.bot.run_action("latest", self.state)
         self.assertEqual(reply.kind, "list")
@@ -256,6 +300,42 @@ class AssistantTests(unittest.TestCase):
             "".join(reply.chunks())
         self.assertEqual(reply.sources[0]["article_id"], "a1")
         self.assertIn("NGUỒN", self.bot.llm.messages[-1][-1]["content"])
+
+
+class EvaluationReportTests(unittest.TestCase):
+    def test_bootstrap_interval_contains_the_mean(self):
+        from newsbot.eval.run import bootstrap_ci
+
+        low, high = bootstrap_ci([1.0] * 15 + [0.0] * 5)
+        self.assertLessEqual(low, 0.75)
+        self.assertGreaterEqual(high, 0.75)
+        self.assertLess(high - low, 0.6)
+
+    def test_answerable_and_unanswerable_items_are_scored_apart(self):
+        from newsbot.assistant import Reply
+        from newsbot.eval.qa_set import EvalItem
+        from newsbot.eval.run import evaluate_qa, summary_markdown
+
+        class Bot:
+            llm = FakeLLM()
+
+            def respond(self, question, state):
+                return Reply("answer", "Giá vàng tăng 2 triệu đồng [1].", plan={"action": "answer"},
+                             sources=[{"article_id": "a1"}])
+
+        items = [EvalItem(id=f"q{i}", question="Giá vàng tăng bao nhiêu?", answer="2 triệu đồng", evidence="",
+                          article_id="a1", chunk_id=0, passage="", lexical_overlap=i / 10) for i in range(5)]
+        items.append(EvalItem(id="u1", question="Ai sẽ mua vàng?", answer="", evidence="", article_id="a1",
+                              chunk_id=0, passage="", answerable=False))
+        with patch("newsbot.runtime.unload_ollama_models"):
+            result = evaluate_qa(Bot(), items, get_settings())
+        self.assertEqual(result["metrics"]["contains"]["n"], 5)
+        self.assertEqual(result["metrics"]["judge_correct"]["mean"], 1.0)
+        self.assertEqual(result["unanswerable"]["admits_not_found"]["n"], 1)
+        self.assertIn("low_overlap", result["by_overlap"])
+        report = {"items": 6, "answerable_items": 5, "verified_items": 0, "mean_lexical_overlap": 0.2,
+                  "settings": {"llm": "x", "judge": "y", "embedding": "e", "reranker": "r"}, "qa": result}
+        self.assertIn("Unreviewed draft", summary_markdown(report))
 
 
 if __name__ == "__main__":

@@ -91,6 +91,8 @@ def cmd_ask(args) -> None:
         for i, a in enumerate(reply.articles[:10], 1):
             print(f"  {i}. {a['title']} — {a.get('source_label', '')} {a.get('published_display', '')}")
         bot.finish(message, reply, state)
+        for question in bot.followups(message, reply, state):
+            print(f"  ↳ {question}")
 
 
 def cmd_chat(_args) -> None:
@@ -113,6 +115,8 @@ def cmd_chat(_args) -> None:
         for i, a in enumerate(reply.articles[:10], 1):
             print(f"  {i}. {a['title']} — {a.get('source_label', '')} {a.get('published_display', '')}")
         bot.finish(message, reply, state)
+        for question in bot.followups(message, reply, state):
+            print(f"  ↳ {question}")
 
 
 def cmd_summarization_benchmark(args) -> None:

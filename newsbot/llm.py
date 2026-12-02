@@ -29,6 +29,7 @@ class LLMError(RuntimeError):
 class ChatLLM:
     def __init__(self, cfg: LLMConfig) -> None:
         self.cfg = cfg
+        self._thinking: dict[str, bool] = {}
         if cfg.backend == "ollama":
             import ollama
 
@@ -52,13 +53,24 @@ class ChatLLM:
         )
         if fmt is not None:
             kwargs["format"] = fmt
-        if not self.cfg.think:
+        if not self.cfg.think and self._can_think(model):
             kwargs["think"] = False
         try:
             return self._client.chat(**kwargs)
         except TypeError:  # an older client without the ``think`` argument
             kwargs.pop("think", None)
             return self._client.chat(**kwargs)
+
+    def _can_think(self, model: str) -> bool:
+        """Whether the model has a thinking mode to switch off (Qwen3 does, Sailor2 does not)."""
+        if model not in self._thinking:
+            try:
+                info = self._client.show(model)
+                caps = info.get("capabilities") if isinstance(info, dict) else getattr(info, "capabilities", None)
+                self._thinking[model] = "thinking" in (caps or [])
+            except Exception:  # unknown: an older server, or the model is not pulled yet
+                return False
+        return self._thinking[model]
 
     def _openai(self, messages, *, model, temperature, max_tokens, stream, fmt):
         kwargs = dict(model=model, messages=messages, temperature=temperature, max_tokens=max_tokens, stream=stream)

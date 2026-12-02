@@ -5,14 +5,18 @@ Trợ lý hỏi đáp tin tức tiếng Việt chạy trên GPU của Google Col
 
 - **Tìm kiếm kết hợp:** BM25 (âm tiết + cặp âm tiết) và vector `BAAI/bge-m3` trong FAISS, gộp bằng Reciprocal Rank
   Fusion, xếp hạng lại bằng `BAAI/bge-reranker-v2-m3`.
-- **Chatbot do LLM điều phối:** mỗi tin nhắn được LLM (mặc định `qwen3:8b` qua Ollama) đọc trong ngữ cảnh hội thoại và
-  chuyển thành một kế hoạch JSON: tìm kiếm, tin mới, hỏi đáp, tóm tắt, so sánh, phân loại, gợi ý… Tên báo và chuyên
-  mục lấy từ dữ liệu; "bài số 2", "bài này", "tuần trước", "trừ VnExpress" do mô hình hiểu, không có danh sách cụm từ.
-- **Trả lời có dẫn nguồn** `[1]`, `[2]` dựa trên các đoạn bài báo tìm được.
+- **Chatbot trò chuyện được:** mỗi tin nhắn được LLM (mặc định `sailor2:8b` qua Ollama, mô hình tối ưu cho tiếng Việt
+  và Đông Nam Á) đọc trong ngữ cảnh hội thoại và chuyển thành một kế hoạch JSON: trò chuyện, tìm kiếm, tin mới, hỏi
+  đáp, giải thích bối cảnh, tóm tắt, so sánh, phân loại, gợi ý… Danh sách bài có lời giới thiệu ngắn và câu hỏi mở;
+  sau mỗi câu trả lời có 2–3 câu hỏi gợi ý để bấm tiếp. Tên báo và chuyên mục lấy từ dữ liệu; "bài số 2", "bài này",
+  "tuần trước", "trừ VnExpress" do mô hình hiểu, không có danh sách cụm từ.
+- **Trả lời và giải thích có dẫn nguồn** `[1]`, `[2]` dựa trên các đoạn bài báo tìm được; nói rõ khi tin tức không
+  có thông tin.
 - **Tóm tắt** bằng LLM (hoặc ViT5), **phân loại chủ đề** bằng hồi quy logistic trên vector bài báo, **gợi ý bài** theo
   vector với MMR để đa dạng.
-- **Bộ đánh giá QA / truy xuất:** LLM soạn câu hỏi – đáp án – câu bằng chứng, bộ lọc tự động, nhóm kiểm tra trên bảng
-  tính; đo Recall@k, MRR, nDCG, Exact Match, F1 và chấm bằng LLM.
+- **Bộ đánh giá QA / truy xuất:** LLM soạn câu hỏi – đáp án – câu bằng chứng (kèm câu hỏi *không có* đáp án trong
+  tin), bộ lọc tự động, nhóm kiểm tra trên bảng tính; đo Recall@k, MRR, nDCG, Exact Match, F1, chấm bằng một LLM khác
+  họ, kèm khoảng tin cậy 95%.
 - **Giao diện Streamlit** (gõ chữ hoặc nhấn để nói, đọc to câu trả lời), chạy trên Colab qua cổng proxy của Colab.
 
 ## Chạy trên Colab
@@ -46,8 +50,9 @@ NEWSBOT_DATA_ROOT=/content/drive/MyDrive/newsbot
 
 | Thành phần | Mặc định (T4) | Gợi ý thay thế |
 |---|---|---|
-| LLM trò chuyện | `qwen3:8b` (Ollama, 4-bit) | `sailor2:8b`, `gemma3:12b`, máy chủ OpenAI-compatible (`llm.backend: openai`) |
-| LLM soạn/chấm bộ đánh giá | `qwen3:14b` | `sailor2:20b` trên GPU lớn |
+| LLM trò chuyện | `sailor2:8b` (Ollama, 4-bit) | `qwen3:8b`, `gemma3:12b`, máy chủ OpenAI-compatible (`llm.backend: openai`) |
+| LLM soạn bộ đánh giá | `qwen3:14b` | `qwen3:32b` trên GPU lớn |
+| LLM chấm bộ đánh giá | `gemma3:12b` (khác họ với mô hình soạn và mô hình trò chuyện) | `gemma3:27b` trên GPU lớn |
 | Vector | `BAAI/bge-m3` | `AITeamVN/Vietnamese_Embedding`, `Qwen/Qwen3-Embedding-0.6B` |
 | Xếp hạng lại | `BAAI/bge-reranker-v2-m3` | `AITeamVN/Vietnamese_Reranker` |
 | Tóm tắt | LLM | `vit5` (`VietAI/vit5-base-vietnews-summarization`), `lead` |
@@ -73,15 +78,23 @@ python -m unittest discover -s tests
 
 ## Bộ đánh giá QA / truy xuất
 
-1. `draft-evalset` lấy mẫu đoạn văn đều theo báo × chuyên mục; LLM soạn câu hỏi tự đứng được, đáp án ngắn và câu bằng
-   chứng chép nguyên văn. Bộ lọc loại câu có bằng chứng không nằm trong đoạn, đáp án không nằm trong bằng chứng, câu
-   hỏi chép lại bằng chứng, câu hỏi phụ thuộc "bài báo này", và câu trùng lặp (`eval/draft_stats.json` ghi lý do).
-2. Nhóm mở `eval/qa_review.csv` (Google Sheets), điền `verified` = 1/0, sửa ở `corrected_question`/`corrected_answer`.
+1. `draft-evalset` lấy mẫu đoạn văn đều theo báo × chuyên mục; LLM soạn câu hỏi tự đứng được (luân phiên loại câu
+   hỏi ai/gì/khi nào/ở đâu/bao nhiêu/vì sao/thế nào, buộc diễn đạt lại), đáp án ngắn và câu bằng chứng chép nguyên
+   văn. Khoảng 15% là câu hỏi về cùng sự việc nhưng tin tức **không** nêu đáp án, để đo chatbot có thừa nhận không
+   biết thay vì bịa hay không. Bộ lọc loại câu có bằng chứng không nằm trong đoạn, đáp án không nằm trong bằng chứng,
+   câu hỏi chép lại đoạn văn, câu hỏi phụ thuộc "bài báo này", và câu trùng lặp (`eval/draft_stats.json` ghi lý do).
+2. Nhóm mở `eval/qa_review.csv` (Google Sheets), điền `verified` = 1/0, sửa ở `corrected_question`/`corrected_answer`;
+   với câu `answerable` = 0, kiểm tra rằng tin tức thật sự không có đáp án.
 3. `evaluate` chỉ dùng câu `verified = 1` (khi có) và ghi `reports/eval-<thời gian>/summary.md`:
    - truy xuất cho từng hệ thống (`bm25`, `dense`, `hybrid`, `hybrid_rerank`): Recall@1/3/5/10, MRR@10, nDCG@10
      theo bài, và Recall@k theo đoạn chứa câu bằng chứng;
    - hỏi đáp qua toàn bộ chatbot: Exact Match, F1 theo âm tiết, tỉ lệ chứa đáp án, tỉ lệ trích đúng bài gốc, và
-     tỉ lệ đúng do LLM chấm.
+     tỉ lệ đúng do LLM chấm;
+   - câu không có đáp án: tỉ lệ chatbot thừa nhận không tìm thấy, tỉ lệ khẳng định một đáp án (bịa);
+   - kết quả tách theo mức câu hỏi chép từ ngữ của đoạn văn (thấp/cao), vì câu chép nhiều từ làm truy xuất dễ hơn thực tế.
+
+   Mọi tỉ lệ có khoảng tin cậy bootstrap 95%. Với vài chục câu, khoảng này rộng: đừng kết luận từ chênh lệch nằm trong
+   khoảng. Điểm số chỉ có ý nghĩa sau khi nhóm đã kiểm tra bộ câu hỏi.
 
 ## Cấu trúc
 

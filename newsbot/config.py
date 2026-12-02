@@ -161,6 +161,15 @@ class Answer(_Section):
     history_turns: int = 4
 
 
+class Chat(_Section):
+    assistant_name: str = "Trợ lý đọc báo"
+    temperature: float = 0.6        # free conversation; grounded answers keep llm.temperature
+    narrate_lists: bool = True      # a short spoken-style overview above every article list
+    narrate_articles: int = 5       # articles the overview may mention
+    followups: int = 3              # suggested next questions after each reply (0 = off)
+    history_turns: int = 8
+
+
 class Summarizer(_Section):
     backend: str = "llm"
     sentences: int = 3
@@ -186,6 +195,8 @@ class EvalSet(_Section):
     seed: int = 42
     min_passage_words: int = 60
     max_overlap_with_evidence: float = 0.85
+    max_question_passage_overlap: float = 0.6
+    unanswerable_fraction: float = 0.15
     near_duplicate_threshold: float = 0.85
     draft_file: str = "qa_draft.jsonl"
     review_file: str = "qa_review.csv"
@@ -225,6 +236,7 @@ class Settings(_Section):
     llm: LLM
     router: Router
     answer: Answer
+    chat: Chat = Chat()
     summarizer: Summarizer
     classifier: Classifier
     recommender: Recommender

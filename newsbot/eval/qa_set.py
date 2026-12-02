@@ -2,7 +2,10 @@
 
 1. ``draft``: sample passages across publishers and categories; a generator LLM
    writes a question whose answer is in the passage, the short answer, and the
-   sentence that proves it.
+   sentence that proves it. Question types rotate (who/what/when/where/how many/
+   why/how) and questions must be paraphrased. A share of items are *unanswerable*:
+   about the passage's subject but asking something the article does not say, to
+   measure whether the chatbot admits it does not know instead of inventing.
 2. Filters drop items whose evidence is not copied from the passage, whose answer
    is not in the evidence, that copy the evidence into the question, that need the
    article to be understood ("trong bài này"), or that repeat another question.
@@ -25,11 +28,11 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from newsbot.config import Settings, get_settings
-from newsbot.text import nfc, overlap_ratio, syllables
+from newsbot.text import bigram_overlap, nfc, overlap_ratio, syllables
 
 REVIEW_COLUMNS = [
-    "id", "verified", "question", "answer", "corrected_question", "corrected_answer", "notes",
-    "evidence", "question_type", "title", "url", "source", "category", "published",
+    "id", "verified", "answerable", "question", "answer", "corrected_question", "corrected_answer", "notes",
+    "evidence", "question_type", "lexical_overlap", "title", "url", "source", "category", "published",
 ]
 
 GENERATOR_PROMPT = """Bạn soạn bộ câu hỏi kiểm thử cho hệ thống hỏi đáp tin tức tiếng Việt.
@@ -38,11 +41,20 @@ Từ ĐOẠN VĂN của một bài báo, viết MỘT câu hỏi mà người đ
 Yêu cầu:
 - Câu hỏi tự đứng được: nêu rõ chủ thể/sự kiện (tên người, tổ chức, địa điểm, sự việc). KHÔNG dùng "bài báo", \
 "đoạn văn", "văn bản", "theo bài", "ông ấy", "dự án này".
-- Không chép nguyên câu trong đoạn văn; diễn đạt tự nhiên như người dùng gõ.
-- Ưu tiên câu hỏi về sự kiện cụ thể: ai, cái gì, khi nào, ở đâu, bao nhiêu, vì sao. Tránh câu hỏi có/không.
+- Diễn đạt lại bằng lời của người dùng, như khi gõ vào ô chat: KHÔNG lặp lại cụm từ dài (quá 3 âm tiết liên tiếp) của đoạn văn, trừ tên riêng và con số; dùng từ đồng nghĩa, đổi cấu trúc câu.
+- Viết đúng LOẠI CÂU HỎI được yêu cầu nếu đoạn văn cho phép; nếu không, chọn loại phù hợp nhất. Tránh câu hỏi có/không.
 - answer: câu trả lời ngắn nhất đủ ý (cụm từ hoặc con số kèm đơn vị), lấy nguyên văn từ đoạn văn nếu có thể.
 - evidence: chép NGUYÊN VĂN một câu trong đoạn văn chứa câu trả lời.
 - Nếu đoạn văn không có sự kiện nào phù hợp, đặt usable = false."""
+
+
+UNANSWERABLE_PROMPT = """Bạn soạn câu hỏi kiểm thử cho hệ thống hỏi đáp tin tức tiếng Việt: lần này là câu hỏi KHÔNG CÓ câu trả lời trong bài.
+Từ ĐOẠN VĂN, viết MỘT câu hỏi tự nhiên về cùng chủ thể/sự kiện mà người đọc có thể thắc mắc, nhưng đoạn văn và bài báo KHÔNG nêu câu trả lời (một chi tiết hợp lý chưa được đưa tin, ví dụ con số, thời điểm, lý do hay người liên quan khác).
+- Câu hỏi tự đứng được: nêu rõ chủ thể/sự kiện. KHÔNG dùng "bài báo", "đoạn văn", "theo bài".
+- Không hỏi điều đoạn văn đã trả lời, kể cả gián tiếp. Không hỏi về tương lai xa hay ý kiến cá nhân.
+- Để answer và evidence trống. Nếu không viết được, đặt usable = false."""
+
+QUESTION_TYPES = ("what", "why", "who", "how_many", "when", "how", "where")
 
 
 class DraftItem(BaseModel):
@@ -63,6 +75,8 @@ class EvalItem:
     chunk_id: int
     passage: str
     question_type: str = "other"
+    answerable: bool = True
+    lexical_overlap: float = 0.0           # share of question bigrams copied from the passage
     title: str = ""
     url: str = ""
     source: str = ""
@@ -82,11 +96,18 @@ def _squash(text: str) -> str:
     return " ".join(nfc(text).split())
 
 
-def check_item(draft: DraftItem, passage: str, settings: Settings) -> str | None:
+def check_item(draft: DraftItem, passage: str, settings: Settings, *, answerable: bool = True) -> str | None:
     """Reason to drop a drafted item, or None when it passes."""
     if not draft.usable:
         return "generator: unusable passage"
     question, answer, evidence = draft.question.strip(), draft.answer.strip(), draft.evidence.strip()
+    lowered = nfc(question).casefold()
+    if any(word in lowered for word in _DEICTIC):
+        return "question depends on the article"
+    if bigram_overlap(question, passage) > settings.eval_set.max_question_passage_overlap:
+        return "question copies the passage"
+    if not answerable:
+        return None if len(syllables(question)) >= 5 else "empty field"
     if not (question and answer and evidence):
         return "empty field"
     if _squash(evidence).casefold() not in _squash(passage).casefold():
@@ -95,9 +116,6 @@ def check_item(draft: DraftItem, passage: str, settings: Settings) -> str | None
         return "answer not in evidence"
     if overlap_ratio(question, evidence) > settings.eval_set.max_overlap_with_evidence and len(syllables(question)) > 6:
         return "question copies evidence"
-    lowered = nfc(question).casefold()
-    if any(word in lowered for word in _DEICTIC):
-        return "question depends on the article"
     if len(syllables(answer)) > 25:
         return "answer too long"
     if overlap_ratio(answer, question) > 0.8:
@@ -135,7 +153,7 @@ def sample_passages(corpus, index, n: int, settings: Settings) -> list[tuple[int
     return [(apos, rng.choice(by_article[apos])) for apos in order[:n]]
 
 
-def draft(corpus, index, n: int | None = None, settings: Settings | None = None, *, oversample: float = 1.6) -> Path:
+def draft(corpus, index, n: int | None = None, settings: Settings | None = None, *, oversample: float = 2.5) -> Path:
     from newsbot.llm import get_llm
 
     settings = settings or get_settings()
@@ -147,22 +165,32 @@ def draft(corpus, index, n: int | None = None, settings: Settings | None = None,
     kept: list[EvalItem] = []
     dropped: dict[str, int] = {}
     candidates = sample_passages(corpus, index, int(n * oversample) + 5, settings)
-    for apos, row in candidates:
+    rng = random.Random(settings.eval_set.seed + 1)
+    want_unanswerable = round(n * settings.eval_set.unanswerable_fraction)
+    for number, (apos, row) in enumerate(candidates):
         if len(kept) >= n:
             break
         record = corpus.record(apos)
         passage = str(index.passages.at[row, "text"])
+        missing = want_unanswerable - sum(not k.answerable for k in kept)
+        unanswerable = missing > 0 and rng.random() < missing / max(n - len(kept), 1)
+        wanted_type = QUESTION_TYPES[number % len(QUESTION_TYPES)]
+        user = f"Tiêu đề bài: {record['title']}\n\nĐOẠN VĂN:\n{passage}"
+        if not unanswerable:
+            user += f"\n\nLOẠI CÂU HỎI mong muốn: {wanted_type}"
         messages = [
-            {"role": "system", "content": GENERATOR_PROMPT},
-            {"role": "user", "content": f"Tiêu đề bài: {record['title']}\n\nĐOẠN VĂN:\n{passage}"},
+            {"role": "system", "content": UNANSWERABLE_PROMPT if unanswerable else GENERATOR_PROMPT},
+            {"role": "user", "content": user},
         ]
         try:
-            item = llm.structured(messages, DraftItem, model=model, temperature=0.3, max_tokens=400)
+            item = llm.structured(messages, DraftItem, model=model, temperature=0.4, max_tokens=400)
         except Exception as exc:  # one bad generation should not stop the run
             dropped["generator error"] = dropped.get("generator error", 0) + 1
             print("  generator error:", exc)
             continue
-        reason = check_item(item, passage, settings)
+        if unanswerable:
+            item.answer, item.evidence, item.question_type = "", "", "unanswerable"
+        reason = check_item(item, passage, settings, answerable=not unanswerable)
         if reason is None and any(_jaccard(item.question, k.question) >= settings.eval_set.near_duplicate_threshold for k in kept):
             reason = "near-duplicate question"
         if reason:
@@ -172,6 +200,7 @@ def draft(corpus, index, n: int | None = None, settings: Settings | None = None,
             id=f"qa{len(kept) + 1:04d}", question=item.question.strip(), answer=item.answer.strip(),
             evidence=item.evidence.strip(), article_id=record["article_id"],
             chunk_id=int(index.passages.at[row, "chunk_id"]), passage=passage, question_type=item.question_type,
+            answerable=not unanswerable, lexical_overlap=round(bigram_overlap(item.question, passage), 3),
             title=record["title"], url=record["url"], source=record["source"], category=record["category"],
             published=record["published_display"], meta={"generator": model},
         ))
@@ -184,7 +213,12 @@ def draft(corpus, index, n: int | None = None, settings: Settings | None = None,
             handle.write(json.dumps(asdict(item), ensure_ascii=False) + "\n")
     write_review_sheet(kept, out_dir / settings.eval_set.review_file)
     (out_dir / "draft_stats.json").write_text(
-        json.dumps({"kept": len(kept), "dropped": dropped, "generator": model}, ensure_ascii=False, indent=2),
+        json.dumps({
+            "kept": len(kept), "unanswerable": sum(not k.answerable for k in kept), "dropped": dropped,
+            "question_types": {t: sum(k.question_type == t for k in kept) for t in sorted({k.question_type for k in kept})},
+            "mean_lexical_overlap": round(sum(k.lexical_overlap for k in kept) / max(len(kept), 1), 3),
+            "generator": model,
+        }, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
     print(f"Kept {len(kept)} items, dropped {dropped}. Review sheet: {out_dir / settings.eval_set.review_file}")
@@ -231,6 +265,8 @@ def load_items(settings: Settings | None = None, *, verified_only: bool | None =
             item.verified = int(flag) if flag in {"0", "1"} else None
             item.question = row.get("corrected_question") or item.question
             item.answer = row.get("corrected_answer") or item.answer
+            if str(row.get("answerable", "")).strip() in {"0", "1", "False", "True"}:
+                item.answerable = str(row["answerable"]).strip() in {"1", "True"}
             item.notes = row.get("notes", "")
             items.append(item)
     if verified_only:
