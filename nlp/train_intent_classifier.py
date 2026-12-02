@@ -1,4 +1,9 @@
-"""Training pipeline for the TF-IDF + MultinomialNB intent classifier."""
+"""Training pipeline for the TF-IDF + MultinomialNB intent classifier.
+
+The data is split 70/15/15 (``nlp.data_split``): the smoothing ``alpha`` is
+chosen by macro-F1 on the validation part, the test part is scored once with
+that ``alpha``, and the saved model is then refit on all samples.
+"""
 
 from __future__ import annotations
 
@@ -8,12 +13,17 @@ from pathlib import Path
 import joblib
 import pandas as pd
 from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics import accuracy_score, classification_report
-from sklearn.model_selection import train_test_split
+from sklearn.metrics import accuracy_score, classification_report, f1_score
 from sklearn.naive_bayes import MultinomialNB
 from sklearn.pipeline import Pipeline
 
 from config import INTENT_DATASET_PATH, INTENT_MODEL_PATH
+from nlp.data_split import RANDOM_STATE, split_indices, split_summary
+
+#: Smoothing values tried on the validation part.
+ALPHA_GRID = (0.05, 0.1, 0.2, 0.3, 0.5, 1.0)
+#: Fewest samples per intent that still leaves one in each of train/validation/test.
+MIN_SAMPLES_PER_INTENT = 7
 
 
 def load_dataset(data_path: Path = INTENT_DATASET_PATH):
@@ -36,10 +46,12 @@ def load_dataset(data_path: Path = INTENT_DATASET_PATH):
         raise ValueError("Cần ít nhất hai nhãn ý định để huấn luyện.")
 
     counts = df["intent"].value_counts()
-    if counts.min() < 2:
-        raise ValueError("Mỗi nhãn cần ít nhất hai mẫu để chia dữ liệu.")
+    if counts.min() < MIN_SAMPLES_PER_INTENT:
+        raise ValueError(
+            f"Mỗi nhãn cần ít nhất {MIN_SAMPLES_PER_INTENT} mẫu để chia train/validation/test."
+        )
 
-    return df
+    return df.reset_index(drop=True)
 
 
 def create_model(alpha: float = 0.3):
@@ -61,14 +73,28 @@ def create_model(alpha: float = 0.3):
     )
 
 
+def choose_alpha(X_train, y_train, X_val, y_val, grid=ALPHA_GRID) -> float:
+    """The smoothing value with the best validation macro-F1 (the smaller one on ties)."""
+    best_alpha, best_f1 = grid[0], -1.0
+    print("\nChọn alpha trên tập validation (macro-F1):")
+    for alpha in grid:
+        model = create_model(alpha=alpha).fit(X_train, y_train)
+        score = f1_score(y_val, model.predict(X_val), average="macro", zero_division=0)
+        print(f"  alpha={alpha:<5} macro-F1={score:.4f}")
+        if score > best_f1:
+            best_alpha, best_f1 = alpha, score
+    print(f"=> alpha = {best_alpha}")
+    return best_alpha
+
+
 def train_intent_classifier(
     data_path: Path = INTENT_DATASET_PATH,
     model_path: Path = INTENT_MODEL_PATH,
     *,
-    test_size: float = 0.2,
-    random_state: int = 42,
-    alpha: float = 0.3,
+    random_state: int = RANDOM_STATE,
+    alpha: float | None = None,
 ) -> Path:
+    """Pick ``alpha`` on validation (unless given), score on test, refit on all data and save."""
     df = load_dataset(data_path=data_path)
 
     print("Số mẫu:", len(df))
@@ -77,21 +103,21 @@ def train_intent_classifier(
 
     X = df["text"]
     y = df["intent"]
+    train_idx, val_idx, test_idx = split_indices(y.tolist(), random_state=random_state)
+    print("\nChia dữ liệu:", split_summary(train_idx, val_idx, test_idx))
+    X_train, y_train = X.iloc[train_idx], y.iloc[train_idx]
+    X_val, y_val = X.iloc[val_idx], y.iloc[val_idx]
+    X_test, y_test = X.iloc[test_idx], y.iloc[test_idx]
 
-    X_train, X_test, y_train, y_test = train_test_split(
-        X,
-        y,
-        test_size=test_size,
-        random_state=random_state,
-        stratify=y,
-    )
+    if alpha is None:
+        alpha = choose_alpha(X_train, y_train, X_val, y_val)
 
     evaluation_model = create_model(alpha=alpha)
     evaluation_model.fit(X_train, y_train)
     y_pred = evaluation_model.predict(X_test)
 
     print("\n" + "=" * 60)
-    print("KẾT QUẢ ĐÁNH GIÁ")
+    print("KẾT QUẢ ĐÁNH GIÁ TRÊN TẬP KIỂM THỬ")
     print("=" * 60)
     print(f"Accuracy: {accuracy_score(y_test, y_pred):.4f}")
     print("\nClassification report:")
@@ -129,14 +155,17 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Huấn luyện mô hình phân loại ý định (TF-IDF + Naive Bayes).")
     parser.add_argument("--data", type=Path, default=INTENT_DATASET_PATH, help="Đường dẫn file CSV huấn luyện.")
     parser.add_argument("--output", type=Path, default=INTENT_MODEL_PATH, help="Đường dẫn file .joblib đầu ra.")
-    parser.add_argument("--test-size", type=float, default=0.2, help="Tỷ lệ tập kiểm thử (mặc định: 0.2).")
-    parser.add_argument("--seed", type=int, default=42, help="Random seed chia dữ liệu (mặc định: 42).")
-    parser.add_argument("--alpha", type=float, default=0.3, help="Tham số smoothing alpha của MultinomialNB.")
+    parser.add_argument("--seed", type=int, default=RANDOM_STATE, help=f"Random seed chia dữ liệu (mặc định: {RANDOM_STATE}).")
+    parser.add_argument(
+        "--alpha",
+        type=float,
+        default=None,
+        help="Tham số smoothing alpha của MultinomialNB (mặc định: chọn trên tập validation).",
+    )
     args = parser.parse_args(argv)
     train_intent_classifier(
         data_path=args.data,
         model_path=args.output,
-        test_size=args.test_size,
         random_state=args.seed,
         alpha=args.alpha,
     )

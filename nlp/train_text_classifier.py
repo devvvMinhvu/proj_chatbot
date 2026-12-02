@@ -1,4 +1,10 @@
-"""Training pipeline for the news article category classifier."""
+"""Training pipeline for the news article category classifier.
+
+The data is split 70/15/15 (``nlp.data_split``, the same split as
+``nlp.train_phobert_classifier``): the regularization strength ``C`` is chosen
+by macro-F1 on the validation part, the test part is scored once with that
+``C``, and the saved model is then refit on all articles.
+"""
 
 from __future__ import annotations
 
@@ -7,17 +13,18 @@ import json
 from pathlib import Path
 
 import joblib
+from sklearn.base import clone
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
-from sklearn.model_selection import train_test_split
+from sklearn.metrics import accuracy_score, classification_report, confusion_matrix, f1_score
 from sklearn.pipeline import FeatureUnion, Pipeline
 
 from config import NEWS_JSONL_PATH, TEXT_CLASSIFIER_MODEL_PATH
+from nlp.data_split import RANDOM_STATE, split_indices, split_summary
 from nlp.text_classifier import format_article_text
 
-RANDOM_STATE = 42
-TEST_SIZE = 0.2
+#: Regularization strengths tried on the validation part (larger = weaker).
+C_GRID = (0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0)
 
 
 def load_dataset(data_path: Path = NEWS_JSONL_PATH) -> tuple[list[str], list[str]]:
@@ -55,7 +62,7 @@ def load_dataset(data_path: Path = NEWS_JSONL_PATH) -> tuple[list[str], list[str
     return texts, labels
 
 
-def create_classifier(random_state: int = RANDOM_STATE) -> Pipeline:
+def create_classifier(random_state: int = RANDOM_STATE, C: float = 1.0) -> Pipeline:
     """Combine word and character TF-IDF n-grams with Logistic Regression."""
     word_vectorizer = TfidfVectorizer(
         analyzer="word",
@@ -83,6 +90,7 @@ def create_classifier(random_state: int = RANDOM_STATE) -> Pipeline:
             (
                 "classifier",
                 LogisticRegression(
+                    C=C,
                     max_iter=1000,
                     random_state=random_state,
                 ),
@@ -91,13 +99,34 @@ def create_classifier(random_state: int = RANDOM_STATE) -> Pipeline:
     )
 
 
+def choose_c(features, X_train, y_train, X_val, y_val, random_state: int = RANDOM_STATE, grid=C_GRID) -> float:
+    """The ``C`` with the best validation macro-F1 (the smaller one on ties).
+
+    ``features`` is the TF-IDF union already fitted on the training part, so the
+    vectorizers are fitted once instead of once per candidate.
+    """
+    train_matrix = features.transform(X_train)
+    val_matrix = features.transform(X_val)
+    template = create_classifier(random_state=random_state).named_steps["classifier"]
+    best_c, best_f1 = grid[0], -1.0
+    print("\nChọn C trên tập validation (macro-F1):")
+    for c in grid:
+        classifier = clone(template).set_params(C=c).fit(train_matrix, y_train)
+        score = f1_score(y_val, classifier.predict(val_matrix), average="macro", zero_division=0)
+        print(f"  C={c:<4} macro-F1={score:.4f}", flush=True)
+        if score > best_f1:
+            best_c, best_f1 = c, score
+    print(f"=> C = {best_c}")
+    return best_c
+
+
 def train_classifier(
     data_path: Path = NEWS_JSONL_PATH,
     model_path: Path = TEXT_CLASSIFIER_MODEL_PATH,
-    test_size: float = TEST_SIZE,
     random_state: int = RANDOM_STATE,
+    C: float | None = None,
 ) -> None:
-    """Evaluate on an 80/20 stratified holdout, then refit on all data and persist."""
+    """Pick ``C`` on validation (unless given), score on test, refit on all data and persist."""
     texts, labels = load_dataset(data_path=data_path)
 
     print("========== DỮ LIỆU PHÂN LOẠI ==========")
@@ -108,26 +137,27 @@ def train_classifier(
     for category in categories:
         print(f"{category}: {sum(label == category for label in labels)} bài")
 
-    X_train, X_test, y_train, y_test = train_test_split(
-        texts,
-        labels,
-        test_size=test_size,
-        random_state=random_state,
-        stratify=labels,
-    )
+    train_idx, val_idx, test_idx = split_indices(labels, random_state=random_state)
+    X_train, y_train = [texts[i] for i in train_idx], [labels[i] for i in train_idx]
+    X_val, y_val = [texts[i] for i in val_idx], [labels[i] for i in val_idx]
+    X_test, y_test = [texts[i] for i in test_idx], [labels[i] for i in test_idx]
 
     print("\n========== HUẤN LUYỆN ==========")
-    print("Train:", len(X_train))
-    print("Test:", len(X_test))
+    print("Chia dữ liệu:", split_summary(train_idx, val_idx, test_idx))
 
     model = create_classifier(random_state=random_state)
-    print("Đang huấn luyện Logistic Regression...")
+    if C is None:
+        print("Đang tạo đặc trưng TF-IDF từ tập train...", flush=True)
+        features = clone(model.named_steps["features"]).fit(X_train)
+        C = choose_c(features, X_train, y_train, X_val, y_val, random_state=random_state)
+    model.set_params(classifier__C=C)
+    print("Đang huấn luyện Logistic Regression...", flush=True)
     model.fit(X_train, y_train)
 
     predictions = model.predict(X_test)
     accuracy = accuracy_score(y_test, predictions)
 
-    print("\n========== KẾT QUẢ ĐÁNH GIÁ ==========")
+    print("\n========== KẾT QUẢ ĐÁNH GIÁ TRÊN TẬP KIỂM THỬ ==========")
     print(f"Accuracy: {accuracy:.4f}")
     print("\nClassification report:")
     print(
@@ -142,7 +172,7 @@ def train_classifier(
     print("Thứ tự nhãn:", categories)
     print(confusion_matrix(y_test, predictions, labels=categories))
 
-    print("\nĐang huấn luyện lại trên toàn bộ dữ liệu...")
+    print("\nĐang huấn luyện lại trên toàn bộ dữ liệu...", flush=True)
     model.fit(texts, labels)
 
     model_path = Path(model_path)
@@ -158,14 +188,19 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Huấn luyện bộ phân loại chủ đề bài báo (TF-IDF + Logistic Regression).")
     parser.add_argument("--data", type=Path, default=NEWS_JSONL_PATH, help="Đường dẫn file JSONL bài báo.")
     parser.add_argument("--output", type=Path, default=TEXT_CLASSIFIER_MODEL_PATH, help="Đường dẫn file .joblib đầu ra.")
-    parser.add_argument("--test-size", type=float, default=TEST_SIZE, help=f"Tỷ lệ tập kiểm thử (mặc định: {TEST_SIZE}).")
     parser.add_argument("--seed", type=int, default=RANDOM_STATE, help=f"Random seed (mặc định: {RANDOM_STATE}).")
+    parser.add_argument(
+        "--C",
+        type=float,
+        default=None,
+        help="Độ mạnh regularization C của Logistic Regression (mặc định: chọn trên tập validation).",
+    )
     args = parser.parse_args(argv)
     train_classifier(
         data_path=args.data,
         model_path=args.output,
-        test_size=args.test_size,
         random_state=args.seed,
+        C=args.C,
     )
 
 

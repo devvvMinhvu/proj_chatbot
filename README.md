@@ -79,7 +79,9 @@ python -m nlp.keyword_stats
 
 ### 4. Huấn luyện bộ phân loại chủ đề
 
-Bộ phân loại ý định đã có sẵn trong `data/intent_classifier.joblib`. Bộ phân loại chủ đề bài báo cần huấn luyện từ dữ liệu vừa thu thập:
+Bộ phân loại ý định đã có sẵn trong `data/intent_classifier.joblib`. Bộ phân loại chủ đề bài báo cần huấn luyện từ dữ liệu vừa thu thập.
+
+Mọi bộ phân loại dùng chung một cách chia dữ liệu phân tầng **70/15/15** (`nlp/data_split.py`): 70% để huấn luyện, 15% để chọn siêu tham số (hoặc epoch tốt nhất với PhoBERT), 15% để kiểm thử. TF-IDF và PhoBERT được kiểm thử trên cùng một tập bài báo.
 
 ```bash
 # Bắt buộc: TF-IDF + Logistic Regression, chạy nhanh

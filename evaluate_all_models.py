@@ -9,9 +9,10 @@ Expected layout (run this file from the project root or place it in the root):
   data/vector_db/chunk_metadata.json
   models/vit5_summarization/
 
-The script evaluates classifiers on a fresh stratified holdout by cloning the
-saved sklearn pipeline and fitting only on the training split. It does NOT
-score a saved model against data it has already seen.
+The script evaluates classifiers on the shared 70/15/15 split (nlp.data_split)
+by cloning the saved sklearn pipeline, whose hyperparameters were chosen on the
+validation part, fitting it on the training part only and scoring the test
+part. It does NOT score a saved model against data it has already seen.
 
 Retrieval and RAG are reported as operational smoke tests until a labelled
 query/relevance/answer evaluation set is available. ViT5 is compared with the
@@ -90,10 +91,9 @@ def evaluate_classifier(
     data_texts: list[str],
     labels: list[str],
     model_path: Path,
-    test_size: float = 0.2,
-    random_state: int = 42,
+    random_state: int | None = None,
 ) -> dict[str, Any]:
-    """Evaluate a clone of a saved sklearn estimator on a stratified holdout."""
+    """Fit a clone of a saved sklearn estimator on the train part and score the test part."""
     import joblib
     from sklearn.base import clone
     from sklearn.metrics import (
@@ -101,7 +101,8 @@ def evaluate_classifier(
         classification_report,
         confusion_matrix,
     )
-    from sklearn.model_selection import train_test_split
+
+    from nlp.data_split import RANDOM_STATE, split_indices
 
     if not model_path.exists():
         raise FileNotFoundError(f"Không tìm thấy mô hình: {model_path}")
@@ -111,8 +112,8 @@ def evaluate_classifier(
         raise ValueError("Không đủ dữ liệu hoặc số nhãn để đánh giá.")
 
     counts = Counter(labels)
-    if min(counts.values()) < 2:
-        raise ValueError("Mỗi nhãn cần ít nhất 2 mẫu để chia tập phân tầng.")
+    if min(counts.values()) < 7:
+        raise ValueError("Mỗi nhãn cần ít nhất 7 mẫu để chia train/validation/test phân tầng.")
 
     saved_model = joblib.load(model_path)
     if not hasattr(saved_model, "get_params"):
@@ -121,13 +122,11 @@ def evaluate_classifier(
             "không thể tạo bản sao để đánh giá holdout công bằng."
         )
 
-    X_train, X_test, y_train, y_test = train_test_split(
-        data_texts,
-        labels,
-        test_size=test_size,
-        random_state=random_state,
-        stratify=labels,
+    train_idx, val_idx, test_idx = split_indices(
+        labels, random_state=RANDOM_STATE if random_state is None else random_state
     )
+    X_train, y_train = [data_texts[i] for i in train_idx], [labels[i] for i in train_idx]
+    X_test, y_test = [data_texts[i] for i in test_idx], [labels[i] for i in test_idx]
 
     model = clone(saved_model)
     model.fit(X_train, y_train)
@@ -148,6 +147,7 @@ def evaluate_classifier(
         "model_path": str(model_path),
         "total_samples": len(data_texts),
         "train_samples": len(X_train),
+        "validation_samples": len(val_idx),
         "test_samples": len(X_test),
         "class_counts": dict(sorted(counts.items())),
         "accuracy": float(accuracy_score(y_test, predictions)),
@@ -176,13 +176,14 @@ def evaluate_classifier(
             for text, actual, predicted in zip(X_test, y_test, predictions)
         ],
         "evaluation_note": (
-            "A fresh stratified holdout was evaluated using a clone of the saved estimator. "
+            "Stratified 70/15/15 split: a clone of the saved estimator was fitted on the train part "
+            "and scored on the test part; the validation part was used only to choose hyperparameters. "
             "Small datasets can produce unstable metrics."
         ),
     }
 
     print(f"Mô hình: {name}")
-    print(f"Mẫu: {len(data_texts)} | train: {len(X_train)} | test: {len(X_test)}")
+    print(f"Mẫu: {len(data_texts)} | train: {len(X_train)} | validation: {len(val_idx)} | test: {len(X_test)}")
     print(f"Accuracy:       {result['accuracy']:.4f}")
     print(f"Macro precision:{result['macro_precision']:.4f}")
     print(f"Macro recall:   {result['macro_recall']:.4f}")
@@ -605,7 +606,7 @@ def main() -> int:
         "project_root": str(ROOT),
         "components": results,
         "global_notes": [
-            "Intent/topic classification uses a fresh stratified holdout and a cloned saved sklearn estimator.",
+            "Intent/topic classification uses the shared stratified 70/15/15 split: a cloned saved sklearn estimator is fitted on train and scored on test.",
             "Retrieval and RAG numbers are smoke tests unless a labelled relevance/QA dataset is added.",
             "Summarization ROUGE uses sapo as a proxy reference, not guaranteed ground truth.",
         ],

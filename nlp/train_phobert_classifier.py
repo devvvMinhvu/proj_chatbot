@@ -1,9 +1,9 @@
 """Fine-tune PhoBERT to classify news articles by category, and compare it with TF-IDF.
 
-The split is the same as ``nlp.train_text_classifier`` (stratified 80/20,
-random_state 42, over ``data/news.jsonl``), so both models are scored on the
-same test articles. 10% of the training part is held out for choosing the best
-epoch; the test part is used once, at the end.
+The split is the same as ``nlp.train_text_classifier`` (stratified 70/15/15,
+random_state 42, over ``data/news.jsonl``; see ``nlp.data_split``), so both
+models are scored on the same test articles. The validation part chooses the
+best epoch; the test part is used once, at the end.
 
 Input text: title, sapo and body (with the sapo paragraph that the crawler
 repeats at the start of the body removed), word-segmented with pyvi as PhoBERT
@@ -36,10 +36,8 @@ from typing import Any
 import numpy as np
 
 from config import NEWS_JSONL_PATH, PHOBERT_MODEL_DIR, PHOBERT_TOPIC_MODEL_DIR, REPORTS_DIR
+from nlp.data_split import RANDOM_STATE, split_indices, split_summary
 from nlp.text_classifier import PHOBERT_MAX_LENGTH, phobert_input_text
-RANDOM_STATE = 42
-TEST_SIZE = 0.2
-VALIDATION_SHARE = 0.1
 
 
 @dataclass
@@ -66,23 +64,6 @@ def load_articles(path: Path = NEWS_JSONL_PATH) -> list[Article]:
                 continue
             articles.append(Article(title, sapo, body, category))
     return articles
-
-
-def split_indices(labels: list[str]) -> tuple[list[int], list[int], list[int]]:
-    """(train, validation, test) indices; test matches nlp.train_text_classifier exactly."""
-    from sklearn.model_selection import train_test_split
-
-    indices = list(range(len(labels)))
-    train_full, test = train_test_split(
-        indices, test_size=TEST_SIZE, random_state=RANDOM_STATE, stratify=labels
-    )
-    train, validation = train_test_split(
-        train_full,
-        test_size=VALIDATION_SHARE,
-        random_state=RANDOM_STATE,
-        stratify=[labels[i] for i in train_full],
-    )
-    return train, validation, test
 
 
 def model_text(article: Article) -> str:
@@ -153,7 +134,14 @@ def mcnemar(gold: list[int], first: list[int], second: list[int]) -> dict[str, A
 
 
 def tfidf_baseline(articles: list[Article], train: list[int], test: list[int], label_ids: dict[str, int]) -> list[int]:
-    """The current TF-IDF + logistic regression model, trained on the same training part."""
+    """The current TF-IDF + logistic regression model, trained on the same training part.
+
+    Uses the settings of the saved model (its ``C`` was chosen on the same
+    validation part); falls back to the defaults when it has not been trained yet.
+    """
+    from sklearn.base import clone
+
+    from config import TEXT_CLASSIFIER_MODEL_PATH
     from nlp.text_classifier import format_article_text
     from nlp.train_text_classifier import create_classifier
 
@@ -162,7 +150,12 @@ def tfidf_baseline(articles: list[Article], train: list[int], test: list[int], l
         return format_article_text(title=a.title, sapo=a.sapo, body=a.body)
 
     train_ids = sorted(set(train))
-    model = create_classifier()
+    if TEXT_CLASSIFIER_MODEL_PATH.exists():
+        import joblib
+
+        model = clone(joblib.load(TEXT_CLASSIFIER_MODEL_PATH))
+    else:
+        model = create_classifier()
     model.fit([text(i) for i in train_ids], [articles[i].category for i in train_ids])
     return [label_ids[label] for label in model.predict([text(i) for i in test])]
 
@@ -181,7 +174,7 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
     label_ids = {name: i for i, name in enumerate(label_names)}
     labels = [label_ids[a.category] for a in articles]
     train_idx, val_idx, test_idx = split_indices([a.category for a in articles])
-    print(f"Articles: {len(articles)} | train {len(train_idx)}, validation {len(val_idx)}, test {len(test_idx)}")
+    print(f"Articles: {len(articles)} | {split_summary(train_idx, val_idx, test_idx)}")
     print(f"Labels: {label_names} | device: {device}")
 
     started = time.perf_counter()
@@ -286,7 +279,7 @@ def train(args: argparse.Namespace) -> dict[str, Any]:
     phobert_pred = test_logits.argmax(axis=1).tolist()
 
     print("Training the TF-IDF baseline on the same training part ...", flush=True)
-    tfidf_pred = tfidf_baseline(articles, train_idx + val_idx, test_idx, label_ids)
+    tfidf_pred = tfidf_baseline(articles, train_idx, test_idx, label_ids)
 
     results = {
         "created": datetime.now().isoformat(timespec="seconds"),
@@ -325,7 +318,7 @@ def write_report(results, args, articles, test_idx, gold, phobert_pred, tfidf_pr
     lines = [
         "# Topic classification: PhoBERT vs TF-IDF",
         "",
-        f"- Test set: {len(gold)} articles (stratified 20%, random_state {RANDOM_STATE}), same for both models",
+        f"- Test set: {len(gold)} articles (stratified 15% of a 70/15/15 split, random_state {RANDOM_STATE}), same for both models",
         f"- PhoBERT: best epoch {results['best_epoch'] or 'see metrics.json of the training run'}, "
         f"max {args.max_length} tokens, "
         f"{phobert['ms_per_article']:.1f} ms/article",
