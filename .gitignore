@@ -62,3 +62,6 @@ data/text_classifier.joblib
 # Generated evaluation reports (rebuild with: python evaluate_all_models.py)
 reports/
 data/keyword_stats.json.gz
+
+# newsbot data root (news.jsonl, index/, eval/, models/, reports/) when run locally
+data/

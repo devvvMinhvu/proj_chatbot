@@ -12,7 +12,7 @@ import time as time_module
 
 from bs4 import BeautifulSoup
 
-from config import NEWS_JSONL_PATH
+from newsbot.config import get_settings
 from crawler.config import ARTICLE_PAUSE, CATEGORIES, PREFIX, SOURCES, TARGET_PER_CELL
 from crawler.extractor import extract_article, extract_body, extract_published_at, parse_published_at
 from crawler.http_client import fetch_html, site_for
@@ -99,11 +99,11 @@ def process_source(
 
 
 def scrape_dataset(
-    output: Path = NEWS_JSONL_PATH,
+    output: Path | None = None,
     target_per_cell: int = TARGET_PER_CELL,
 ) -> int:
     """Scrape articles from all configured publishers into a new JSONL dataset."""
-    output = Path(output)
+    output = Path(output or get_settings().paths.articles_path)
     if output.exists():
         raise SystemExit(f"Refusing to overwrite existing dataset: {output}")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -123,11 +123,11 @@ def scrape_dataset(
 
 
 def fill_missing_bodies(
-    path: Path = NEWS_JSONL_PATH,
+    path: Path | None = None,
     fill_dates: bool = False,
 ) -> dict[str, int]:
     """Fill missing article bodies (and optionally publication dates) in-place safely."""
-    path = Path(path)
+    path = Path(path or get_settings().paths.articles_path)
     initial_stat = path.stat()
     counts = {"extracted": 0, "dates_filled": 0, "skipped": 0, "failed": 0}
     # Keep the temporary file beside the original so replacement stays on one filesystem.

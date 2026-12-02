@@ -22,13 +22,14 @@ import wave
 
 import numpy as np
 
-from config import (
-    DEFAULT_TTS_HF_REPO,
-    DEFAULT_TTS_MAX_CHUNK_CHARS,
-    DEFAULT_TTS_SPEAKER_ID,
-    DEFAULT_TTS_VOICE,
-    PIPER_MODELS_DIR,
-)
+from newsbot.config import get_settings
+
+_VOICE = get_settings().voice
+DEFAULT_TTS_HF_REPO = _VOICE.tts_hf_repo or None
+DEFAULT_TTS_MAX_CHUNK_CHARS = _VOICE.tts_max_chunk_chars
+DEFAULT_TTS_SPEAKER_ID = _VOICE.tts_speaker_id
+DEFAULT_TTS_VOICE = _VOICE.tts_voice
+PIPER_MODELS_DIR = get_settings().paths.resolve(_VOICE.piper_dir)
 
 
 @dataclass(frozen=True)

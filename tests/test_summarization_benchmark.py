@@ -14,14 +14,14 @@ import unittest
 
 import numpy as np
 
-from evaluation import significance, summarization_benchmark
-from evaluation.datasets import (
+from newsbot.eval import significance, summarization_benchmark
+from newsbot.eval.summ_datasets import (
     containment,
     load_jsonl_examples,
     load_news_examples,
     strip_reference_from_document,
 )
-from evaluation.metrics import (
+from newsbot.eval.metrics import (
     bootstrap_ci,
     corpus_bleu,
     paired_bootstrap,
@@ -31,11 +31,11 @@ from evaluation.metrics import (
     sentence_bleu,
     tokenize,
 )
-from processing.sentences import split_sentences
-from processing.summarizers import build_summarizer
-from processing.summarizers.extractive import (
+from newsbot.sentences import split_sentences
+from newsbot.summarizers import build_summarizer
+from newsbot.summarizers.extractive import (
     LeadSummarizer,
-    PhoBERTCentroidSummarizer,
+    EmbeddingCentroidSummarizer,
     TextRankSummarizer,
     mmr_select,
     pagerank,
@@ -270,7 +270,7 @@ class ExtractiveSummarizerTests(unittest.TestCase):
         relevance = np.array([0.9, 0.9, 0.5])
         self.assertEqual(mmr_select(embeddings, relevance, k=2, diversity=0.5), [0, 2])
 
-    def test_phobert_centroid_with_fake_encoder(self):
+    def test_embedding_centroid_with_fake_encoder(self):
         def fake_embed(texts):
             lowered = [t.lower() for t in texts]
             # One axis per topic, so off-topic sentences are near-orthogonal to the storm ones.
@@ -280,7 +280,7 @@ class ExtractiveSummarizerTests(unittest.TestCase):
             ) + 0.01
 
         # diversity=0 isolates centroid relevance (MMR is covered by test_mmr_avoids_duplicates).
-        summarizer = PhoBERTCentroidSummarizer(
+        summarizer = EmbeddingCentroidSummarizer(
             num_sentences=2, diversity=0.0, embed=fake_embed, segmenter=False
         )
         summary = summarizer.summarize(ARTICLE)
@@ -350,7 +350,7 @@ class DatasetTests(unittest.TestCase):
 
 class GeneratedTextCleanupTests(unittest.TestCase):
     def test_removes_tokenizer_spacing_around_punctuation(self):
-        from processing.sentences import clean_generated_text
+        from newsbot.sentences import clean_generated_text
 
         self.assertEqual(
             clean_generated_text("Trường mầm non , tiểu học ( THCS ) tăng 5 % ."),
@@ -359,14 +359,11 @@ class GeneratedTextCleanupTests(unittest.TestCase):
         self.assertEqual(clean_generated_text("Giá 1.000 đồng/lít"), "Giá 1.000 đồng/lít")
 
 
-class AppViT5DescribeTests(unittest.TestCase):
-    def test_describe_matches_app_summarizer_settings(self):
-        from processing import summarizer as app_summarizer
-
-        info = build_summarizer("vit5_app").describe()
-        self.assertEqual(info["max_summary_chunks"], app_summarizer.MAX_SUMMARY_CHUNKS)
-        self.assertEqual(info["max_input_tokens"], app_summarizer.MAX_INPUT_TOKENS)
-        self.assertEqual(info["generation"], app_summarizer.GENERATION_KWARGS)
+class RegistryTests(unittest.TestCase):
+    def test_llm_and_model_systems_are_registered(self):
+        self.assertEqual(build_summarizer("llm:qwen3:14b").name, "llm:qwen3:14b")
+        self.assertEqual(build_summarizer("phobert").name, "phobert")
+        self.assertEqual(build_summarizer("bartpho").name, "bartpho")
 
 
 class BenchmarkCliTests(unittest.TestCase):

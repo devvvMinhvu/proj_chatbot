@@ -1,42 +1,35 @@
-# Direct dependencies of proj_chatbot.
-# Versions match the environment used to train the saved .joblib models;
-# keep scikit-learn/joblib pinned so those models load correctly.
-#
-# GPU (optional): install torch first from the CUDA index, then this file:
-#   pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/cu118
-#   pip install -r requirements.txt
+# Runtime dependencies of the news assistant.
+# Colab already ships torch, transformers and sentence-transformers; locally install
+# torch first (CUDA build from https://download.pytorch.org/whl/) if you have a GPU.
 
-# --- Web app ---
-streamlit==1.66.1
+# --- core ---
+pydantic>=2.7
+PyYAML>=6.0
+numpy>=1.26
+pandas>=2.2
+pyarrow>=15
+scipy>=1.11
+scikit-learn>=1.5
 
-# --- Data / database ---
-numpy==2.5.2
-pandas==3.0.5
-SQLAlchemy==2.0.52
+# --- models and search ---
+torch>=2.3
+transformers>=4.46
+sentence-transformers>=3.3
+sentencepiece>=0.2
+faiss-cpu>=1.8
+pyvi>=0.1.1            # word segmentation (bm25.tokenizer: pyvi, PhoBERT baselines)
 
-# --- Classical ML (intent + category classifiers) ---
-scikit-learn==1.9.0
-joblib==1.5.3
+# --- LLM clients ---
+ollama>=0.4
+openai>=1.40           # only for llm.backend: openai
 
-# --- Embeddings, summarization, vector search ---
-torch==2.7.1
-transformers==4.52.3
-sentencepiece==0.2.2
-faiss-cpu==1.15.0
+# --- app ---
+streamlit>=1.50
 
-# --- Vietnamese word segmentation / POS tags, date expressions (turn parser) ---
-pyvi==0.1.1
-dateparser==1.5.1
+# --- crawler ---
+beautifulsoup4>=4.12
 
-# --- LLM (via a local Ollama server; model set by LLM_MODEL) ---
-ollama==0.6.3
-
-# --- Crawler ---
-beautifulsoup4==4.15.0
-
-# --- Voice ---
-SpeechRecognition>=3.10.0
-piper-tts>=1.3.0
-huggingface-hub>=0.36.0
-streamlit-webrtc>=0.47.9
-av>=12.0.0
+# --- voice (optional) ---
+SpeechRecognition>=3.10
+piper-tts>=1.3
+huggingface-hub>=0.25

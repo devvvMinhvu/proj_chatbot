@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from config import NEWS_JSONL_PATH
+from newsbot.config import get_settings
 from crawler.pipeline import fill_missing_bodies
 
 
@@ -16,8 +16,8 @@ def main() -> int:
     parser.add_argument(
         "--input",
         type=Path,
-        default=NEWS_JSONL_PATH,
-        help=f"Đường dẫn file JSONL cần xử lý (mặc định: {NEWS_JSONL_PATH}).",
+        default=get_settings().paths.articles_path,
+        help=f"Đường dẫn file JSONL cần xử lý (mặc định: {get_settings().paths.articles_path}).",
     )
     parser.add_argument(
         "--fill-dates",

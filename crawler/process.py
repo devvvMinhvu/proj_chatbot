@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from config import NEWS_JSONL_PATH
+from newsbot.config import get_settings
 from crawler.config import TARGET_PER_CELL
 from crawler.pipeline import scrape_dataset
 
@@ -17,8 +17,8 @@ def main() -> int:
     parser.add_argument(
         "--output",
         type=Path,
-        default=NEWS_JSONL_PATH,
-        help=f"Đường dẫn file JSONL đầu ra (mặc định: {NEWS_JSONL_PATH}).",
+        default=get_settings().paths.articles_path,
+        help=f"Đường dẫn file JSONL đầu ra (mặc định: {get_settings().paths.articles_path}).",
     )
     parser.add_argument(
         "--target-per-cell",

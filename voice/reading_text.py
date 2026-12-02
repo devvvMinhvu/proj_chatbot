@@ -11,7 +11,9 @@ from __future__ import annotations
 import re
 from typing import Any, Optional
 
-from config import SOURCE_DISPLAY
+from newsbot.config import get_settings
+
+SOURCE_DISPLAY = get_settings().data.source_labels
 
 _SOURCE_NAMES = dict(SOURCE_DISPLAY)
 
