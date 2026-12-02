@@ -675,5 +675,60 @@ class ComparisonAndContinuationScope(ConversationTestCase):
         self.assertEqual(kwargs.get("chat_history"), history)
 
 
+@unittest.skipUnless(KEYWORD_STATS_PATH.exists(), "run `python -m nlp.keyword_stats` first")
+class SearchOrRecommendation(ConversationTestCase):
+    """A request that names its topic is a search even when the classifier says
+    "recommendation" (reported 2 Dec 2026: "Tìm cho tôi bài báo liên quan đến
+    Messi" answered with today's highlights)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        recs = patch.object(handler, "recommend_for_profile", side_effect=self.backend._record(
+            "profile_recs", lambda profile, limit=4, **k: (list(LATEST[:limit]), "Tin nổi bật hôm nay")))
+        recs.start()
+        self.addCleanup(recs.stop)
+
+    def test_named_topic_is_searched(self):
+        for text in (
+            "Tìm cho tôi bài báo liên quan đến Messi",
+            "tim cho toi bai bao lien quan den Messi",
+            "Gợi ý cho tôi bài báo liên quan đến Messi",
+            "Đề xuất cho tôi bài báo về Messi",
+        ):
+            with self.subTest(text=text):
+                outcome = self.say(text, classifier="recommendation")
+                self.assertFalse(self.backend.called("profile_recs"))
+                searches = self.backend.called("search") + self.backend.called("latest_topic")
+                self.assertTrue(searches)
+                self.assertNotEqual(outcome["intent"], "recommendation")
+
+    def test_request_verb_is_not_searched_for(self):
+        # "đề xuất" is also a news word (a proposal); here it is the request.
+        self.say("Đề xuất bài viết về giá vàng", classifier="recommendation")
+        (args, kwargs), = self.backend.called("search") or self.backend.called("latest_topic")
+        searched = " ".join(str(value) for value in (*args, *kwargs.values()))
+        self.assertIn("giá vàng", searched)
+        self.assertNotIn("đề xuất", searched.casefold())
+
+    def test_recommendations_without_a_topic_stay_recommendations(self):
+        for text in (
+            "Gợi ý cho tôi một vài bài báo đáng chú ý",
+            "Đề xuất tin tức nổi bật hôm nay cho tôi",
+            "Gợi ý bài báo dựa trên lịch sử đọc của tôi",
+            "Gợi ý tin tức theo chủ đề tôi quan tâm",
+        ):
+            with self.subTest(text=text):
+                outcome = self.say(text, classifier="recommendation")
+                self.assertEqual(outcome["intent"], "recommendation")
+                self.assertTrue(self.backend.called("profile_recs"))
+
+    def test_similar_to_an_article_stays_a_recommendation(self):
+        self.open_latest()
+        with patch.object(handler, "recommend_for_article", return_value=LATEST[1:3]) as similar:
+            outcome = self.say("Gợi ý bài liên quan đến bài số 1", classifier="recommendation")
+        self.assertEqual(outcome["intent"], "recommendation")
+        similar.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

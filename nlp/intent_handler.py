@@ -288,7 +288,41 @@ def _has_search_cue(question: str) -> bool:
         "find articles",
         "search for",
     )
-    return any(f" {cue} " in normalized_question for cue in cues)
+    return any(f" {cue} " in normalized_question for cue in cues) or bool(
+        _SEARCH_WITH_FILLER.search(normalized_question)
+    )
+
+
+# "tìm cho tôi bài", "tìm giúp mình vài tin", "kiếm cho tôi các bài báo" (folded text).
+_SEARCH_WITH_FILLER = re.compile(
+    r" (?:tim|kiem)(?: (?:giup|cho|ho|dum|gium))?(?: (?:toi|minh|em|tui))?"
+    r"(?: (?:mot|vai|cac|nhung|them|mot vai|mot so))? (?:bai|tin)\b"
+)
+
+# A topic named after "liên quan đến", "về", "nói về"... that is not an article
+# reference ("liên quan đến bài này", "về bài số 2").
+_NAMED_TOPIC = re.compile(
+    r" (?:lien quan (?:den|toi)|noi ve|viet ve|xoay quanh|ve chu de|ve) "
+    r"(?!(?:bai|tin|ket qua|noi dung|chu de|so thich|lich su|toi|minh)\b)\w"
+)
+
+
+def _names_topic(question: str) -> bool:
+    """"... liên quan đến Messi", "gợi ý bài về giá vàng": the message names its own topic."""
+    return bool(_NAMED_TOPIC.search(f" {_normalize_label(question)} "))
+
+
+# The same markers on the original text, typed with or without accents.
+_TOPIC_MARKER = re.compile(
+    r"\b(?:(?:liên|lien) (?:quan|quan) (?:đến|tới|den|toi)|(?:nói|noi|viết|viet) (?:về|ve)"
+    r"|xoay quanh|(?:về|ve) (?:chủ|chu) (?:đề|de)|về|ve)\s+",
+)
+
+
+def _named_topic_text(question: str) -> str:
+    """The words after the first topic marker: "Đề xuất bài về giá vàng" -> "giá vàng"."""
+    match = _TOPIC_MARKER.search((question or "").casefold())
+    return question[match.end():].strip(" ?.!") if match else ""
 
 
 #: Folded question phrases that ask for a fact from the news rather than a list of articles.
@@ -2044,7 +2078,24 @@ def _decide(
             chat_history=chat_history,
         ), record
 
-    if _wants_recommendation(question, intent):
+    # "Gợi ý bài liên quan đến Messi" asks for articles on Messi, not for today's
+    # highlights or articles similar to the open one: it is handled as a search
+    # below, on the words after "về / liên quan đến" only, so the request verb
+    # ("đề xuất" is also a common news word) is not searched for.
+    search_question = question
+    if _wants_recommendation(question, intent) and _names_topic(question) and not parsed.item_refs:
+        topic_text = _named_topic_text(question)
+        folded_topic = f" {_normalize_label(topic_text)} "
+        named_words = [w for w in parsed.topic_words if f" {_normalize_label(w)} " in folded_topic]
+        if named_words:
+            parsed = replace(
+                parsed,
+                topic_words=named_words,
+                topic_nouns=[w for w in parsed.topic_nouns if w in named_words],
+            )
+            record.topic_words = list(named_words)
+            search_question = topic_text
+    if _wants_recommendation(question, intent) and search_question == question:
         return _handle_recommendation(
             question,
             parsed,
@@ -2245,7 +2296,7 @@ def _decide(
         count=parsed.count,
         date_from=parsed.date_from,
         date_to=parsed.date_to,
-        question=question,
+        question=search_question,
         exclude_sources=exclude_sources,
     )
     if _has_topic_search_cue(question) or (intent == "topic_search" and parsed.category):
