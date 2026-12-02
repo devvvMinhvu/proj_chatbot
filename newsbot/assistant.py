@@ -22,6 +22,7 @@ from newsbot.corpus import Corpus, Filters
 from newsbot.index import IndexFiles
 from newsbot.recommend import Profile, Recommender
 from newsbot.retrieval import Retriever
+from newsbot.text import fold
 
 ACTIONS = (
     "search",        # find articles about a topic -> numbered list
@@ -63,10 +64,17 @@ Các hành động:
 - chitchat: chào hỏi, cảm ơn, hỏi về trợ lý -> viết câu trả lời ngắn trong reply.
 - clarify: yêu cầu mơ hồ -> hỏi lại một câu ngắn trong reply.
 
+Chọn hành động:
+- Tin nhắn hỏi một thông tin cụ thể (ai, cái gì, bao nhiêu, khi nào, ở đâu, vì sao, như thế nào...) -> answer, \
+kể cả khi chưa có bài nào trên màn hình: trợ lý sẽ tự tìm bài để trả lời.
+- search/latest chỉ khi người dùng muốn xem danh sách bài ("tìm bài", "tin về", "có bài nào", "tin mới").
+- classify chỉ khi người dùng yêu cầu phân loại/xác định chuyên mục.
+
 Quy tắc:
 - article_refs là số thứ tự trong danh sách đang hiển thị (1 = bài đầu). "bài này/bài vừa rồi" = bài đang mở; \
 nếu không có bài mở thì dùng bài được nhắc gần nhất. Bỏ các số người dùng phủ định ("không phải bài 2").
-- Lọc: sources/exclude_sources/categories chỉ dùng giá trị trong danh sách trên. date_from/date_to dạng YYYY-MM-DD, \
+- Lọc: sources/exclude_sources/categories chỉ dùng giá trị trong danh sách trên, và CHỈ khi người dùng nêu tên \
+báo/chuyên mục (hoặc lượt trước đã lọc); không tự suy ra từ chủ đề. date_from/date_to dạng YYYY-MM-DD, \
 tính từ hôm nay cho "hôm qua", "tuần này", "tháng trước"...
 - Tin nhắn chỉ đổi bộ lọc hoặc số lượng ("chỉ lấy báo Tuổi Trẻ", "5 bài thôi", "bài khác") -> giữ hành động và \
 query của lượt trước, đổi bộ lọc; "bài khác/thêm bài" -> more = true.
@@ -249,8 +257,34 @@ class Assistant:
 
     # --- the turn -------------------------------------------------------------------
 
+    def check_plan(self, plan, message: str, state: State):
+        """Undo two router slips the evaluation showed: filters the user never named, and
+        ``classify`` for a question when no article is targeted."""
+        cfg = self.settings.router
+        if cfg.require_named_filters:
+            said = fold(" ".join([message, *(m["content"] for m in state.history[-2:] if m["role"] == "user")]))
+            previous = state.last_plan or {}
+            data = self.settings.data
+
+            def named(field: str, label) -> list[str]:
+                kept = []
+                for value in getattr(plan, field):
+                    names = {fold(value), fold(label(value))}
+                    if value in previous.get(field, []) or any(n and n in said for n in names):
+                        kept.append(value)
+                return kept
+
+            plan.sources = named("sources", data.source_label)
+            plan.exclude_sources = named("exclude_sources", data.source_label)
+            plan.categories = named("categories", data.category_label)
+        if (plan.action == "classify" and not self._targets(plan, state)
+                and len(plan.query.split()) < cfg.min_classify_words):
+            plan.action = "answer"
+            plan.query = plan.query if "?" in plan.query else message
+        return plan
+
     def respond(self, message: str, state: State) -> Reply:
-        plan = self.plan(message, state)
+        plan = self.check_plan(self.plan(message, state), message, state)
         reply = self.execute(plan, message, state)
         reply.plan = plan.model_dump()
         state.last_plan = {k: v for k, v in reply.plan.items() if v not in (None, [], "", False)}

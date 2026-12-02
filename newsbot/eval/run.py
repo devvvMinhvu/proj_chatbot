@@ -38,6 +38,8 @@ def evaluate_retrieval(retriever, items: list[EvalItem], settings: Settings) -> 
     depth = max(max(ks), 10)
     results: dict[str, Any] = {}
     for system in settings.evaluation.retrieval_systems:
+        if items:  # load the system's models before timing it
+            retriever.search(items[0].question, k=1, system=system)
         rows, started = [], time.perf_counter()
         for item in items:
             hits = retriever.search(item.question, k=depth * 3, system=system, per_article=3)
@@ -65,15 +67,17 @@ def evaluate_retrieval(retriever, items: list[EvalItem], settings: Settings) -> 
 
 
 class Verdict(BaseModel):
+    reason: str = ""                     # first, so the verdict follows the reasoning
     verdict: Literal["correct", "partial", "wrong"]
-    reason: str = ""
 
 
 JUDGE_PROMPT = """Bạn chấm câu trả lời của một trợ lý tin tức. So sánh CÂU TRẢ LỜI với ĐÁP ÁN ĐÚNG (lấy từ bài báo).
-- correct: nêu đúng thông tin của đáp án (diễn đạt khác vẫn được), không mâu thuẫn.
+Chỉ xét những gì CÂU TRẢ LỜI thực sự nói ra; không tự suy luận thay cho nó.
+- correct: câu trả lời nêu rõ thông tin của đáp án (diễn đạt khác vẫn được), không mâu thuẫn.
 - partial: đúng một phần hoặc thiếu chi tiết quan trọng.
-- wrong: sai, mâu thuẫn, hoặc nói không tìm thấy.
-Trả về JSON với verdict và lý do ngắn."""
+- wrong: sai, mâu thuẫn, nói không tìm thấy, hoặc không trả lời (ví dụ chỉ đưa danh sách bài, tiêu đề, \
+hay chuyên mục).
+Trả về JSON: reason (một câu) rồi verdict."""
 
 
 def judge(llm, model: str, item: EvalItem, prediction: str) -> Verdict:
@@ -97,14 +101,15 @@ def evaluate_qa(assistant, items: list[EvalItem], settings: Settings, *, use_jud
         try:
             reply = assistant.respond(item.question, state)
             text = "".join(reply.chunks())
-            action = (reply.plan or {}).get("action", "")
+            plan = {k: v for k, v in (reply.plan or {}).items() if v not in (None, [], "", False)}
+            action = plan.get("action", "")
             sources = [s.get("article_id") for s in reply.sources]
         except Exception as exc:
-            text, action, sources = f"(error: {exc})", "error", []
+            text, action, sources, plan = f"(error: {exc})", "error", [], {}
         cited = [sources[i - 1] for i in cited_numbers(text) if 0 < i <= len(sources)]
         rows.append({
             "id": item.id, "question": item.question, "gold": item.answer, "prediction": text,
-            "action": action, "seconds": time.perf_counter() - started,
+            "action": action, "plan": plan, "seconds": time.perf_counter() - started,
             "em": exact_match(text, item.answer), "f1": token_f1(text, item.answer),
             "contains": contains_answer(text, item.answer),
             "gold_in_sources": float(item.article_id in sources),

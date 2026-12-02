@@ -88,6 +88,8 @@ router:
   temperature: 0.0
   history_turns: 6          # previous messages shown to the router
   list_preview: 10          # numbered articles shown to the router
+  require_named_filters: true   # drop publisher/category filters the user did not name
+  min_classify_words: 25    # shorter "classify" requests with no article become questions
 
 answer:
   max_sources: 6

@@ -152,6 +152,8 @@ class Router(_Section):
     temperature: float = 0.0
     history_turns: int = 6
     list_preview: int = 10
+    require_named_filters: bool = True
+    min_classify_words: int = 25
 
 
 class Answer(_Section):

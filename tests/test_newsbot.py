@@ -215,6 +215,23 @@ class AssistantTests(unittest.TestCase):
         enum = schema["properties"]["sources"]["items"]["enum"]
         self.assertEqual(sorted(enum), ["tienphong", "tuoitre", "vnexpress"])
 
+    def test_unnamed_filters_are_dropped(self):
+        plan = self.bot.Plan(action="latest", query="giá vàng", sources=["tienphong", "tuoitre"],
+                             categories=["economy"])
+        checked = self.bot.check_plan(plan, "Tin mới nhất về giá vàng của báo Tuổi Trẻ", self.state)
+        self.assertEqual(checked.sources, ["tuoitre"])
+        self.assertEqual(checked.categories, [])
+
+    def test_filters_from_the_previous_turn_are_kept(self):
+        self.state.last_plan = {"action": "latest", "sources": ["tuoitre"]}
+        plan = self.bot.Plan(action="latest", query="giá vàng", sources=["tuoitre"], more=True)
+        self.assertEqual(self.bot.check_plan(plan, "bài khác", self.state).sources, ["tuoitre"])
+
+    def test_short_classify_without_an_article_becomes_a_question(self):
+        plan = self.bot.Plan(action="classify", query="Tiền đạo người Indonesia cao bao nhiêu?")
+        self.assertEqual(self.bot.check_plan(plan, "Tiền đạo người Indonesia cao bao nhiêu?", self.state).action,
+                         "answer")
+
     def test_latest_then_numbered_reference(self):
         reply = self.bot.run_action("latest", self.state)
         self.assertEqual(reply.kind, "list")
