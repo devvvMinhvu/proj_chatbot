@@ -16,12 +16,15 @@ def device() -> str:
     return "cuda" if torch.cuda.is_available() else "cpu"
 
 
-def _dtype(name: str):
+def _dtype_kwargs(name: str) -> dict:
+    """``{"dtype": ...}`` for transformers >= 4.56 (``torch_dtype`` before)."""
     import torch
+    import transformers
 
-    if device() == "cpu":
-        return torch.float32
-    return {"float16": torch.float16, "bfloat16": torch.bfloat16, "float32": torch.float32}[name]
+    dtype = torch.float32 if device() == "cpu" else {
+        "float16": torch.float16, "bfloat16": torch.bfloat16, "float32": torch.float32}[name]
+    major, minor = (int(x) for x in transformers.__version__.split(".")[:2])
+    return {"dtype": dtype} if (major, minor) >= (4, 56) else {"torch_dtype": dtype}
 
 
 class Embedder:
@@ -39,7 +42,7 @@ class Embedder:
             model_name,
             device=device(),
             trust_remote_code=trust_remote_code,
-            model_kwargs={"torch_dtype": _dtype(dtype)},
+            model_kwargs=_dtype_kwargs(dtype),
         )
         self.model.max_seq_length = max_length
 
@@ -73,7 +76,7 @@ class Reranker:
         self.name = model_name
         self.batch_size = batch_size
         self.model = CrossEncoder(
-            model_name, max_length=max_length, device=device(), model_kwargs={"torch_dtype": _dtype(dtype)}
+            model_name, max_length=max_length, device=device(), model_kwargs=_dtype_kwargs(dtype)
         )
 
     def score(self, query: str, passages: list[str]) -> np.ndarray:
