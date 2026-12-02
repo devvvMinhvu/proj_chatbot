@@ -30,6 +30,9 @@ data:
     tech: Công nghệ
     entertainment: Giải trí
     sports: Thể thao
+  # Optional extra names users type, e.g. vnexpress: [vne]. Value and display name always match.
+  source_aliases: {}
+  category_aliases: {}
   timezone: Asia/Ho_Chi_Minh
   # The crawler repeats the sapo as the first body paragraph; drop that copy.
   strip_sapo_from_body: true
@@ -84,12 +87,23 @@ llm:
   request_timeout: 300
 
 router:
+  # hybrid: rules read the stated details (configs/lexicon_vi.yaml), an embedding classifier and the chat
+  #         model each vote on the action, the chat model rewrites follow-ups into a search query.
+  # llm:    the chat model fills a JSON plan (the original router; kept for comparison).
+  method: hybrid
   model: ""                 # empty = llm.model
   temperature: 0.0
   history_turns: 6          # previous messages shown to the router
   list_preview: 10          # numbered articles shown to the router
   require_named_filters: true   # drop publisher/category filters the user did not name
   min_classify_words: 25    # shorter "classify" requests with no article become questions
+  lexicon: configs/lexicon_vi.yaml
+  date_anchor: today        # today | newest_article ("tuần này" for an archive dataset)
+  classifier_weight: 0.5    # embedding classifier vs chat-model vote
+  strong_vote: 0.8          # when the votes disagree, one this sure wins
+  min_confidence: 0.45      # below this the assistant asks what the user meant
+  fewshot_examples: 8       # most similar labeled messages shown to the chat model
+  c_grid: [0.5, 1, 2, 4, 8]
 
 answer:
   max_sources: 6
@@ -131,6 +145,29 @@ eval_set:
   near_duplicate_threshold: 0.85
   draft_file: qa_draft.jsonl
   review_file: qa_review.csv       # the team fills `verified` (1/0) and may fix answers
+
+route_set:
+  # Labeled messages for the router: one model writes them, another labels them, the team checks
+  # disagreements first. Topics come from the current articles; rerun after changing the dataset.
+  generator_model: qwen3:14b
+  labeler_model: gemma3:12b
+  n_items: 400
+  per_call: 5
+  seed: 42
+  test_fraction: 0.3        # split by topic, so test topics are unseen in training
+  near_duplicate: 0.92
+  styles:
+    - "tiếng Việt chuẩn, có dấu, câu đầy đủ"
+    - "gõ không dấu (ví dụ: tom tat bai 2 giup minh)"
+    - "kiểu nhắn tin: viết tắt (k, ko, dc, j, ntn, bn), không viết hoa"
+    - "rất ngắn, 2-5 từ"
+    - "dài, kể lể, có ngữ cảnh lý do vì sao hỏi"
+    - "lịch sự (ạ, nhờ bạn, giúp mình với)"
+    - "cộc lốc, mệnh lệnh"
+    - "có lỗi chính tả hoặc gõ nhầm nhẹ"
+  draft_file: route_draft.jsonl
+  review_file: route_review.csv   # the team fills `verified` (1/0) and `corrected_action`
+  real_file: route_real.csv       # optional real messages: message, action[, has_list, has_open, last_action]
 
 evaluation:
   k_values: [1, 3, 5, 10]

@@ -82,6 +82,8 @@ class Paths(_Section):
 class Data(_Section):
     source_labels: dict[str, str] = {}
     category_labels: dict[str, str] = {}
+    source_aliases: dict[str, list[str]] = {}    # extra names users type for a publisher ("vne")
+    category_aliases: dict[str, list[str]] = {}
     timezone: str = "UTC"
     strip_sapo_from_body: bool = True
 
@@ -148,12 +150,20 @@ class LLM(_Section):
 
 
 class Router(_Section):
+    method: str = "hybrid"          # hybrid (rules + classifier + chat-model vote) | llm (JSON plan from the chat model)
     model: str = ""
     temperature: float = 0.0
     history_turns: int = 6
     list_preview: int = 10
     require_named_filters: bool = True
     min_classify_words: int = 25
+    lexicon: str = "configs/lexicon_vi.yaml"
+    date_anchor: str = "today"      # today | newest_article (for an archive dataset)
+    classifier_weight: float = 0.5  # share of the embedding classifier in the combined vote
+    strong_vote: float = 0.8        # one vote this sure wins when the two disagree
+    min_confidence: float = 0.45    # below this the assistant asks what the user meant
+    fewshot_examples: int = 8       # labeled examples most similar to the message, shown to the chat model
+    c_grid: list[float] = [0.5, 1, 2, 4, 8]
 
 
 class Answer(_Section):
@@ -202,6 +212,20 @@ class EvalSet(_Section):
     review_file: str = "qa_review.csv"
 
 
+class RouteSet(_Section):
+    generator_model: str = ""       # writes example messages
+    labeler_model: str = ""         # labels them independently (another model family)
+    n_items: int = 400
+    per_call: int = 5               # messages written per generator call
+    seed: int = 42
+    test_fraction: float = 0.3      # split by topic: test topics are never seen in training
+    near_duplicate: float = 0.92    # cosine similarity above which a message is dropped as a repeat
+    styles: list[str] = []
+    draft_file: str = "route_draft.jsonl"
+    review_file: str = "route_review.csv"
+    real_file: str = "route_real.csv"   # optional real user messages (always test)
+
+
 class Evaluation(_Section):
     k_values: list[int] = [1, 3, 5, 10]
     judge_model: str = ""
@@ -241,6 +265,7 @@ class Settings(_Section):
     classifier: Classifier
     recommender: Recommender
     eval_set: EvalSet
+    route_set: RouteSet = RouteSet()
     evaluation: Evaluation
     voice: Voice
     ui: UI

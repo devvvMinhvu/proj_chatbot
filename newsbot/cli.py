@@ -5,6 +5,9 @@
     python -m newsbot.cli build-index [--force]
     python -m newsbot.cli train-classifier
     python -m newsbot.cli draft-evalset [--n 300]
+    python -m newsbot.cli draft-routeset [--n 400]   # labeled messages for the router
+    python -m newsbot.cli train-router               # also run by build-index when the routing set exists
+    python -m newsbot.cli evaluate-router [--limit N] [--systems hybrid,classifier,chat_vote,llm]
     python -m newsbot.cli evaluate [--limit N] [--skip-qa] [--skip-retrieval]
     python -m newsbot.cli ask "Giá vàng hôm nay thế nào?"
     python -m newsbot.cli chat                       # terminal chat
@@ -45,14 +48,46 @@ def cmd_setup(args) -> None:
     print("Ollama at", start_ollama())
     models = [s.llm.model]
     if args.eval_models:
-        models += [s.model_for(s.eval_set.generator_model), s.model_for(s.evaluation.judge_model)]
+        models += [s.model_for(s.eval_set.generator_model), s.model_for(s.evaluation.judge_model),
+                   s.model_for(s.route_set.generator_model), s.model_for(s.route_set.labeler_model)]
+        models = list(dict.fromkeys(models))
     pull_models(*models)
 
 
 def cmd_build_index(args) -> None:
+    from newsbot.config import get_settings
     from newsbot.index import build_index
 
     build_index(force=args.force)
+    s = get_settings()
+    if (s.paths.eval / s.route_set.draft_file).exists():
+        cmd_train_router(args)
+
+
+def cmd_draft_routeset(args) -> None:
+    from newsbot.corpus import Corpus
+    from newsbot.eval.route_set import draft
+
+    draft(Corpus.load(), n=args.n)
+
+
+def cmd_train_router(_args) -> None:
+    from newsbot.config import get_settings
+    from newsbot.corpus import Corpus
+    from newsbot.eval.route_set import load_items
+    from newsbot.router import train
+    from newsbot.slots import SlotReader
+
+    s = get_settings()
+    corpus = Corpus.load()
+    train(load_items(s), SlotReader(s, corpus.sources(), corpus.categories()), s)
+
+
+def cmd_evaluate_router(args) -> None:
+    from newsbot.eval.route_eval import SYSTEMS, run
+
+    systems = tuple(x.strip() for x in args.systems.split(",") if x.strip()) if args.systems else SYSTEMS
+    run(limit=args.limit, systems=systems)
 
 
 def cmd_train_classifier(_args) -> None:
@@ -139,6 +174,14 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("draft-evalset")
     p.add_argument("--n", type=int, default=None)
     p.set_defaults(func=cmd_draft_evalset)
+    p = sub.add_parser("draft-routeset")
+    p.add_argument("--n", type=int, default=None)
+    p.set_defaults(func=cmd_draft_routeset)
+    sub.add_parser("train-router").set_defaults(func=cmd_train_router)
+    p = sub.add_parser("evaluate-router")
+    p.add_argument("--limit", type=int, default=0)
+    p.add_argument("--systems", default="")
+    p.set_defaults(func=cmd_evaluate_router)
     p = sub.add_parser("evaluate")
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--skip-qa", action="store_true")

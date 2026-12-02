@@ -135,6 +135,55 @@ class ChatLLM:
                             {"role": "user", "content": f"Invalid JSON for the schema: {exc}. Reply with valid JSON only."}]
         raise LLMError(f"No valid structured reply: {last_error}")
 
+    def choose(self, messages: list[dict[str, str]], options: list[str], *, model: str | None = None) -> dict[str, float]:
+        """The model's probability for each one-token option (e.g. letters "A".."K") as its next reply.
+
+        One generated token, read from the server's log probabilities, so the answer comes with how
+        sure the model is. Empty when the server returns no log probabilities and no option.
+        """
+        model = model or self.cfg.model
+        if self.cfg.backend == "ollama":
+            import httpx
+
+            body = {
+                "model": model, "messages": messages, "stream": False, "logprobs": True, "top_logprobs": 20,
+                "keep_alive": self.cfg.keep_alive,
+                "options": {"temperature": 0, "num_predict": 1, "num_ctx": self.cfg.num_ctx},
+            }
+            if self._can_think(model):
+                body["think"] = False
+            response = httpx.post(self.cfg.host.rstrip("/") + "/api/chat", json=body, timeout=self.cfg.request_timeout)
+            response.raise_for_status()
+            data = response.json()
+            text = (data.get("message") or {}).get("content", "")
+            first = (data.get("logprobs") or [{}])[0] or {}
+            top = [(t["token"], t["logprob"]) for t in first.get("top_logprobs") or []]
+        else:
+            response = self._client.chat.completions.create(
+                model=model, messages=messages, max_tokens=1, temperature=0, logprobs=True, top_logprobs=20)
+            choice = response.choices[0]
+            text = choice.message.content or ""
+            content = getattr(choice.logprobs, "content", None) or []
+            top = [(t.token, t.logprob) for t in content[0].top_logprobs] if content else []
+        return option_probs(top, text, options)
+
+
+def option_probs(top: list[tuple[str, float]], text: str, options: list[str]) -> dict[str, float]:
+    """Normalised probabilities of ``options`` from (token, logprob) pairs; tokens are matched after
+    stripping spaces and punctuation, so " A" and "A." count for "A"."""
+    import math
+
+    mass = {option: 0.0 for option in options}
+    for token, logprob in top:
+        key = token.strip().strip(".:)*").strip()
+        if key in mass:
+            mass[key] += math.exp(logprob)
+    total = sum(mass.values())
+    if total > 0:
+        return {k: v / total for k, v in mass.items()}
+    first = text.strip().strip(".:)*")[:1]
+    return {first: 1.0} if first in mass else {}
+
 
 def _extract_json(text: str) -> str:
     text = text.strip()

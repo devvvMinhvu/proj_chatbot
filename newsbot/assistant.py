@@ -1,10 +1,13 @@
-"""The chatbot: an LLM router decides what each message asks for, then tools answer it.
+"""The chatbot: a router decides what each message asks for, then tools answer it.
 
-The router sees the conversation, the numbered list on screen, the open article,
-today's date and the publishers/categories present in the data, and returns a
-:class:`Plan` (JSON constrained to a schema built from the data). No phrase
-lists: references such as "bài số 2", "bài này", "tuần trước" or "trừ VnExpress"
-are resolved by the model into explicit fields.
+The router returns a :class:`Plan`: an action plus the details it needs (articles,
+filters, a query). Two routers, chosen by ``router.method``:
+
+* ``hybrid`` (default, :mod:`newsbot.router`): rules read the stated details, an
+  embedding classifier and the chat model vote on the action, the chat model rewrites
+  follow-ups into a self-contained query.
+* ``llm``: the chat model fills the whole plan as JSON (constrained to a schema built
+  from the data). Kept for comparison in the routing evaluation.
 """
 
 from __future__ import annotations
@@ -171,6 +174,7 @@ class Reply:
     articles: list[dict[str, Any]] = field(default_factory=list)
     plan: dict[str, Any] | None = None
     sources: list[dict[str, Any]] = field(default_factory=list)  # numbered sources an answer cites
+    route: dict[str, Any] = field(default_factory=dict)          # how the router decided (votes, rules)
 
     def chunks(self) -> Iterator[str]:
         if self.stream is None:
@@ -200,10 +204,30 @@ class Assistant:
 
         return get_llm()
 
+    @cached_property
+    def slot_reader(self):
+        from newsbot.slots import SlotReader
+
+        return SlotReader(self.settings, self.corpus.sources(), self.corpus.categories())
+
+    @cached_property
+    def router(self):
+        from newsbot.router import HybridRouter
+
+        return HybridRouter(self.settings, self.slot_reader, lambda: self.llm)
+
     # --- routing ------------------------------------------------------------------
 
     def today(self) -> date:
         return datetime.now(ZoneInfo(self.settings.data.timezone)).date()
+
+    def anchor_date(self) -> date:
+        """The day "hôm nay", "tuần này"... count from: today, or the newest article for an archive."""
+        if self.settings.router.date_anchor == "newest_article":
+            newest = self.corpus.date_range()[1]
+            if newest:
+                return newest
+        return self.today()
 
     def router_messages(self, message: str, state: State) -> list[dict[str, str]]:
         data = self.settings.data
@@ -228,6 +252,14 @@ class Assistant:
         return [{"role": "system", "content": system}, *history, {"role": "user", "content": message}]
 
     def plan(self, message: str, state: State) -> BaseModel:
+        """The plan for ``message``; the router's reasoning is kept in ``self.last_route``."""
+        if self.settings.router.method == "hybrid":
+            fields, self.last_route = self.router.route(
+                message, today=self.anchor_date(), n_items=len(state.items),
+                has_open=bool(state.open_article), last_plan=state.last_plan, history=state.history,
+            )
+            return self.Plan(**fields)
+        self.last_route = {"method": "llm"}
         return self.llm.structured(
             self.router_messages(message, state), self.Plan,
             model=self.settings.model_for(self.settings.router.model),
@@ -382,6 +414,7 @@ class Assistant:
         plan = self.check_plan(self.plan(message, state), message, state)
         reply = self.execute(plan, message, state)
         reply.plan = plan.model_dump()
+        reply.route = getattr(self, "last_route", {})
         state.last_plan = {k: v for k, v in reply.plan.items() if v not in (None, [], "", False)}
         return reply
 

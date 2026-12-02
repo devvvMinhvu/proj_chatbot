@@ -1,0 +1,45 @@
+# Vietnamese words the router's rules read. Language, not data: publishers and categories come from the
+# articles (plus `data.source_aliases` / `data.category_aliases`), so a new dataset needs no change here.
+# Matching ignores case and diacritics ("tuan nay" = "tuần này"). Extend freely; no code change needed.
+
+# Time phrases -> date filter. unit: day | week | month; offset 0 = this one, -1 = the previous one.
+# `last` = "N <unit> qua/gần đây": the last N units up to today (N is read from the message).
+time:
+  - {phrases: ["hôm nay", "ngày hôm nay", "sáng nay", "chiều nay", "tối nay"], unit: day, offset: 0}
+  - {phrases: ["hôm qua", "ngày hôm qua", "tối qua"], unit: day, offset: -1}
+  - {phrases: ["hôm kia"], unit: day, offset: -2}
+  - {phrases: ["tuần này", "trong tuần"], unit: week, offset: 0}
+  - {phrases: ["tuần trước", "tuần qua", "tuần rồi"], unit: week, offset: -1}
+  - {phrases: ["tháng này", "trong tháng"], unit: month, offset: 0}
+  - {phrases: ["tháng trước", "tháng qua", "tháng rồi"], unit: month, offset: -1}
+last_n:
+  words: ["qua", "gần đây", "vừa qua", "gần nhất", "trở lại đây"]
+  units: {ngày: day, tuần: week, tháng: month}
+
+# Words that point at the numbered list or the open article.
+article_word: ["bài", "tin", "bài báo", "bài viết"]
+ordinals: {"đầu": 1, "đầu tiên": 1, "thứ nhất": 1, "thứ hai": 2, "thứ ba": 3, "thứ tư": 4, "thứ năm": 5, "cuối": -1, "cuối cùng": -1}
+open_article: ["bài này", "bài đó", "bài vừa rồi", "bài vừa đọc", "bài đang mở", "tin này", "tin đó"]
+negation: ["không phải", "trừ", "ngoài", "bỏ", "không lấy", "không cần"]
+joiners: ["và", "với", ",", "&", "cả"]
+
+# A count of articles comes before the article word ("5 bài"); a summary length before "câu".
+count_nouns: ["bài", "tin", "kết quả"]
+sentence_nouns: ["câu"]
+vague_counts: ["vài", "mấy", "một số", "ít"]   # "vài bài" is not a number
+
+# Asking for more of the same list.
+more: ["bài khác", "tin khác", "thêm bài", "thêm tin", "xem thêm", "còn bài nào", "còn tin nào", "nữa không"]
+
+# Narrowing or changing the previous request without a new topic ("chỉ lấy báo Tuổi Trẻ thôi").
+refine: ["chỉ lấy", "chỉ xem", "chỉ cần", "lọc", "chỉ báo", "thôi", "đổi sang", "chuyển sang", "còn báo", "của báo khác"]
+
+# A category name filters only after one of these ("tin thể thao"); otherwise it is just a topic word.
+category_cues: ["chuyên mục", "mục", "tin", "bài", "lĩnh vực", "mảng", "về", "báo"]
+
+# Words with no topic in them; a request left with only these has no topic ("tin mới nhất").
+filler: ["cho", "mình", "tôi", "tớ", "em", "anh", "chị", "bạn", "xem", "tìm", "kiếm", "đọc", "lấy", "đưa", "mới",
+         "nhất", "tin", "tức", "bài", "báo", "các", "những", "vài", "mấy", "nào", "có", "không", "đi", "nhé", "nha",
+         "với", "giúp", "hộ", "hãy", "thôi", "ạ", "à", "ơi", "gì", "hôm", "nay", "về", "của", "trên", "ở", "đây",
+         "gần", "qua", "tuần", "tháng", "ngày", "này", "thì", "sao", "muốn", "cần", "được", "gợi", "ý", "hay", "tổng",
+         "hợp", "nóng", "hot", "nổi", "bật", "thêm", "khác", "chỉ", "một", "số", "lại", "đó", "là", "và"]
