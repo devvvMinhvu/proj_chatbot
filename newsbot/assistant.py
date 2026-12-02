@@ -222,12 +222,16 @@ class Assistant:
         return datetime.now(ZoneInfo(self.settings.data.timezone)).date()
 
     def anchor_date(self) -> date:
-        """The day "hôm nay", "tuần này"... count from: today, or the newest article for an archive."""
-        if self.settings.router.date_anchor == "newest_article":
+        """The day "hôm nay", "tuần này"... count from: today, or the newest article for an archive.
+
+        ``auto`` uses the newest article when it is more than a week old (an archive), else today.
+        """
+        anchor, today = self.settings.router.date_anchor, self.today()
+        if anchor in ("newest_article", "auto"):
             newest = self.corpus.date_range()[1]
-            if newest:
+            if newest and (anchor == "newest_article" or (today - newest).days > 7):
                 return newest
-        return self.today()
+        return today
 
     def router_messages(self, message: str, state: State) -> list[dict[str, str]]:
         data = self.settings.data

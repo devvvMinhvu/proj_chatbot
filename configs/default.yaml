@@ -98,7 +98,7 @@ router:
   require_named_filters: true   # drop publisher/category filters the user did not name
   min_classify_words: 25    # shorter "classify" requests with no article become questions
   lexicon: configs/lexicon_vi.yaml
-  date_anchor: today        # today | newest_article ("tuần này" for an archive dataset)
+  date_anchor: auto         # auto (newest article if it is over a week old, else today) | today | newest_article
   classifier_weight: 0.5    # embedding classifier vs chat-model vote
   strong_vote: 0.8          # when the votes disagree, one this sure wins
   min_confidence: 0.45      # below this the assistant asks what the user meant

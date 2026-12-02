@@ -117,6 +117,14 @@ class SlotReader:
                     return begin, end
         return None
 
+    def refers_back(self, message: str) -> bool:
+        """Does the message point at something said earlier ("nó", "vụ đó", "còn ... thì sao")?"""
+        raw = _TOKEN.findall(nfc(message))
+        folded = [fold(t) for t in raw]
+        accentless = all(f == t.casefold() for f, t in zip(folded, raw))
+        keys = folded if accentless else [t.casefold() for t in raw]
+        return any(self._find(keys, p) for p in self._phrases("refers_back", accentless))
+
     # --- the reading -----------------------------------------------------------------------
 
     def read(self, message: str, *, today: date, n_items: int = 0) -> Slots:

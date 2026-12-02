@@ -110,9 +110,26 @@ def combine(p_clf: dict[str, float], p_llm: dict[str, float], settings: Settings
 
 
 def narrows_previous(slots: Slots, ctx: Context) -> bool:
-    """The message only filters, counts or extends the previous list ("chỉ lấy báo Tuổi Trẻ", "bài khác")."""
-    narrows = slots.refine or slots.more or slots.has_filters or slots.count is not None
+    """The message only filters, counts or extends the previous list ("chỉ lấy báo Tuổi Trẻ", "bài khác").
+
+    A category with no refine cue names a new subject ("tin thể thao tuần này"), so it is a new request.
+    """
+    filters_only = (slots.has_filters or slots.count is not None) and not slots.categories
+    narrows = slots.refine or slots.more or filters_only
     return ctx.last_action in LIST_ACTIONS and narrows and not slots.topic and not slots.article_refs
+
+
+def clean_rewrite(text: str, message: str) -> str:
+    """The rewritten request, or the original message when the model answered instead of rewriting
+    (markdown, several lines, a list, or far longer than the message)."""
+    lines = [line.strip() for line in (text or "").strip().splitlines() if line.strip()]
+    if len(lines) != 1:
+        return message
+    line = lines[0].strip("\"'“” ")
+    words, limit = len(line.split()), max(25, 3 * len(message.split()))
+    if not line or "**" in line or line.startswith(("-", "*", "#")) or words > limit:
+        return message
+    return line
 
 
 def top(probs: dict[str, float], n: int = 3) -> list[tuple[str, float]]:
@@ -253,8 +270,10 @@ class HybridRouter:
         return {LABELS[LETTERS.index(k)]: v for k, v in probs.items()}
 
     def rewrite(self, message: str, history: list[dict[str, str]]) -> str:
+        """The message made self-contained. Only a message that points back ("nó", "vụ đó", "còn ... thì
+        sao") goes to the chat model; anything that reads like an answer instead of a request is discarded."""
         turns = history[-self.settings.router.history_turns:]
-        if not any(t["role"] == "user" for t in turns):
+        if not any(t["role"] == "user" for t in turns) or not self.reader.refers_back(message):
             return message
         convo = "\n".join(f"{'Người dùng' if t['role'] == 'user' else 'Trợ lý'}: {t['content'][:400]}" for t in turns)
         try:
@@ -265,8 +284,7 @@ class HybridRouter:
             )
         except Exception:
             return message
-        text = " ".join(text.split()).strip("\"'“” ")
-        return text if 0 < len(text) <= 4 * len(message) + 200 else message
+        return clean_rewrite(text, message)
 
     # --- the decision -------------------------------------------------------------------------------
 

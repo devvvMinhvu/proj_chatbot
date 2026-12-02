@@ -158,7 +158,7 @@ class Router(_Section):
     require_named_filters: bool = True
     min_classify_words: int = 25
     lexicon: str = "configs/lexicon_vi.yaml"
-    date_anchor: str = "today"      # today | newest_article (for an archive dataset)
+    date_anchor: str = "auto"       # auto | today | newest_article
     classifier_weight: float = 0.5  # share of the embedding classifier in the combined vote
     strong_vote: float = 0.8        # one vote this sure wins when the two disagree
     min_confidence: float = 0.45    # below this the assistant asks what the user meant

@@ -124,6 +124,30 @@ class VoteTests(unittest.TestCase):
         self.assertFalse(narrows_previous(slots, Context(True, False, "answer")))
         topic = r.read("tin Tuổi Trẻ về bão", today=TODAY, n_items=10)
         self.assertFalse(narrows_previous(topic, Context(True, False, "search")))
+        # a category is a new subject unless a refine cue says otherwise
+        sport = r.read("tin the thao tuan nay", today=TODAY, n_items=10)
+        self.assertFalse(narrows_previous(sport, Context(True, False, "recommend")))
+        only = r.read("chỉ lấy tin thể thao thôi", today=TODAY, n_items=10)
+        self.assertTrue(narrows_previous(only, Context(True, False, "recommend")))
+        week = r.read("tuần trước thì sao", today=TODAY, n_items=10)
+        self.assertTrue(narrows_previous(week, Context(True, False, "search")))
+
+    def test_rewrite_keeps_message_when_model_answers(self):
+        from newsbot.router import clean_rewrite
+
+        message = "còn vụ đó thì sao"
+        self.assertEqual(clean_rewrite("Diễn biến mới của vụ cháy chung cư mini", message),
+                         "Diễn biến mới của vụ cháy chung cư mini")
+        answer = "**Tóm tắt giá vàng mới nhất:** * Giá vàng thế giới giảm còn 4.140 USD/ounce"
+        self.assertEqual(clean_rewrite(answer, message), message)
+        self.assertEqual(clean_rewrite("Giá vàng hôm nay\n- 4.140 USD", message), message)
+        self.assertEqual(clean_rewrite(" ".join(["từ"] * 40), message), message)
+
+    def test_refers_back(self):
+        r = reader()
+        self.assertTrue(r.refers_back("còn vụ đó thì sao"))
+        self.assertTrue(r.refers_back("ong ay noi gi"))
+        self.assertFalse(r.refers_back("Dạo này giá vàng thế nào?"))
 
 
 class RouteTests(unittest.TestCase):

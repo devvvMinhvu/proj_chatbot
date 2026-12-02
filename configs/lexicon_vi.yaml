@@ -34,6 +34,12 @@ more: ["bài khác", "tin khác", "thêm bài", "thêm tin", "xem thêm", "còn 
 # Narrowing or changing the previous request without a new topic ("chỉ lấy báo Tuổi Trẻ thôi").
 refine: ["chỉ lấy", "chỉ xem", "chỉ cần", "lọc", "chỉ báo", "thôi", "đổi sang", "chuyển sang", "còn báo", "của báo khác"]
 
+# Words that point back at something said earlier: only such a message is rewritten by the chat model
+# into a self-contained request ("còn vụ đó thì sao" -> "diễn biến mới của vụ cháy chung cư").
+refers_back: ["nó", "vụ đó", "vụ này", "vụ việc đó", "việc đó", "chuyện đó", "chuyện này", "điều đó", "cái đó",
+              "người đó", "ông ấy", "bà ấy", "anh ấy", "chị ấy", "cô ấy", "họ", "thì sao", "còn", "tiếp theo",
+              "sau đó", "ở trên", "vừa nói", "lúc nãy", "như vậy", "thế thì"]
+
 # A category name filters only after one of these ("tin thể thao"); otherwise it is just a topic word.
 category_cues: ["chuyên mục", "mục", "tin", "bài", "lĩnh vực", "mảng", "về", "báo"]
 
