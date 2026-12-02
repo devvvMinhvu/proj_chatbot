@@ -224,6 +224,16 @@ class RouteSet(_Section):
     draft_file: str = "route_draft.jsonl"
     review_file: str = "route_review.csv"
     real_file: str = "route_real.csv"   # optional real user messages (always test)
+    # The dialog set (draft-routeset --dialog): simulated conversations plus contrast pairs.
+    conversations: int = 160
+    turns: list[int] = [4, 8]       # min and max user turns per conversation
+    contrast_pairs: int = 150
+    challenge_rate: float = 0.5     # share of conversation turns given a challenge
+    personas: list[str] = []
+    challenges: list[str] = []
+    contrast: list[list[str]] = []  # pairs of actions easy to confuse
+    dialog_draft_file: str = "route_dialog_draft.jsonl"
+    dialog_review_file: str = "route_dialog_review.csv"
 
 
 class Evaluation(_Section):

@@ -35,7 +35,8 @@ from newsbot.router import ACTION_GUIDE, LABELS, LIST_ACTIONS, Context
 
 REVIEW_COLUMNS = [
     "id", "verified", "message", "action", "labeler_action", "agree", "corrected_action", "notes",
-    "has_list", "has_open", "last_action", "style", "kind", "topic", "split",
+    "has_list", "has_open", "last_action", "style", "kind", "challenge", "group", "turn", "earlier_turns",
+    "topic", "split",
 ]
 
 GENERATOR_PROMPT = """Bạn soạn dữ liệu kiểm thử cho một trợ lý đọc báo tiếng Việt (chatbot tìm tin, trả lời câu hỏi, \
@@ -77,7 +78,7 @@ class RouteItem:
     has_open: bool = False
     last_action: str = ""
     style: str = ""
-    kind: str = "request"            # request | refers_to_list | narrows_list | real
+    kind: str = "request"            # request | refers_to_list | narrows_list | conversation | contrast | real
     topic: str = ""
     article_id: str = ""
     split: str = "train"
@@ -85,6 +86,10 @@ class RouteItem:
     agree: bool = True
     verified: int | None = None
     notes: str = ""
+    challenge: str = ""              # dialog set: the difficulty the writer was asked to put in
+    group: str = ""                  # dialog set: conversation id, or contrast pair id
+    turn: int = 0                    # dialog set: user turn number in its conversation (1-based)
+    history: list[dict[str, str]] = field(default_factory=list)  # earlier turns, user and assistant
     meta: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -254,7 +259,9 @@ def write_review_sheet(items: list[RouteItem], path: Path) -> None:
         for item in sorted(items, key=lambda i: (i.agree, i.id)):
             row = {key: getattr(item, key) for key in REVIEW_COLUMNS if hasattr(item, key)}
             row.update({"verified": "", "corrected_action": "", "notes": "", "agree": int(item.agree),
-                        "has_list": int(item.has_list), "has_open": int(item.has_open)})
+                        "has_list": int(item.has_list), "has_open": int(item.has_open),
+                        "earlier_turns": " | ".join(f"{'U' if t['role'] == 'user' else 'A'}: {t['content'][:160]}"
+                                                    for t in item.history)})
             for key in ("verified", "corrected_action", "notes"):
                 if existing.get(item.id, {}).get(key):
                     row[key] = existing[item.id][key]
@@ -277,10 +284,13 @@ def load_items(settings: Settings | None = None, *, checked_only: bool = True) -
     """
     settings = settings or get_settings()
     cfg = settings.route_set
-    path = settings.paths.eval / cfg.draft_file
     items: list[RouteItem] = []
-    if path.exists():
-        review = _read_csv(settings.paths.eval / cfg.review_file) if (settings.paths.eval / cfg.review_file).exists() else {}
+    sets = [(cfg.draft_file, cfg.review_file), (cfg.dialog_draft_file, cfg.dialog_review_file)]
+    for draft_name, review_name in sets:
+        path = settings.paths.eval / draft_name
+        if not path.exists():
+            continue
+        review = _read_csv(settings.paths.eval / review_name) if (settings.paths.eval / review_name).exists() else {}
         for line in path.read_text(encoding="utf-8").splitlines():
             if not line.strip():
                 continue
@@ -310,5 +320,5 @@ def load_items(settings: Settings | None = None, *, checked_only: bool = True) -
                     last_action=str(row.get("last_action", "")).strip(), verified=1,
                 ))
     if not items:
-        raise FileNotFoundError(f"No routing set at {path}. Run: python -m newsbot.cli draft-routeset")
+        raise FileNotFoundError(f"No routing set in {settings.paths.eval}. Run: python -m newsbot.cli draft-routeset")
     return items

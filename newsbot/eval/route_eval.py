@@ -8,7 +8,9 @@ Systems compared on the same messages:
 * ``llm``         the original router: the chat model fills a JSON plan
 
 Reported with 95% bootstrap intervals, by kind of message (plain request, refers to the list,
-narrows the list, real) and by writing style, plus a confusion matrix for ``hybrid``.
+narrows the list, conversation turn, contrast pair, real), by writing style or persona, by challenge
+and by turn, plus whole contrast pairs right, whole conversations right, and a confusion matrix for
+``hybrid``.
 
     python -m newsbot.cli evaluate-router [--limit N] [--systems hybrid,llm]
 """
@@ -45,6 +47,7 @@ def _state_for(item: RouteItem, assistant):
         state.open_article = ids[0]
     if item.last_action:
         state.last_plan = {"action": item.last_action, "query": item.topic}
+    state.history = [dict(t) for t in item.history]
     return state
 
 
@@ -52,14 +55,16 @@ def route_one(assistant, item: RouteItem, systems: tuple[str, ...]) -> dict[str,
     router = assistant.router
     state = _state_for(item, assistant)
     row: dict[str, Any] = {"id": item.id, "message": item.message, "gold": item.action, "kind": item.kind,
-                           "style": item.style}
+                           "style": item.style, "challenge": item.challenge, "group": item.group, "turn": item.turn}
+    previous = next((t["content"] for t in reversed(item.history) if t["role"] == "user"), "")
     today = assistant.anchor_date()
     if {"hybrid", "classifier", "chat_vote"} & set(systems):
         start = time.perf_counter()
         slots = router.reader.read(item.message, today=today, n_items=len(state.items))
         ctx = Context(bool(state.items), bool(state.open_article), item.last_action)
         p_clf, vector = router.classifier_vote(slots, ctx)
-        p_llm = router.llm_vote(item.message, ctx, router.examples(vector, assistant.settings.router.fewshot_examples))
+        p_llm = router.llm_vote(item.message, ctx, router.examples(vector, assistant.settings.router.fewshot_examples),
+                                previous)
         if narrows_previous(slots, ctx):
             hybrid, decided = ctx.last_action, "rule"
         else:
@@ -84,6 +89,26 @@ def route_one(assistant, item: RouteItem, systems: tuple[str, ...]) -> dict[str,
     return row
 
 
+def _turn_bucket(row: dict[str, Any]) -> str:
+    turn = int(row.get("turn") or 0)
+    return "" if not turn else "1" if turn == 1 else "2-3" if turn <= 3 else "4+"
+
+
+def _grouped(rows: list[dict[str, Any]], system: str) -> dict[str, Any]:
+    """Contrast pairs right on both sides; conversations right on every turn in the test set."""
+    out: dict[str, Any] = {}
+    for kind, name in (("contrast", "pair_consistency"), ("conversation", "conversation_success")):
+        groups: dict[str, list[bool]] = {}
+        for r in rows:
+            if r.get("group") and (r["kind"] == kind or (kind == "conversation" and r["kind"] == "narrows_list"
+                                                         and str(r["group"]).startswith("dg"))):
+                groups.setdefault(r["group"], []).append(r[system] == r["gold"])
+        whole = [float(all(v)) for v in groups.values() if len(v) >= 2]
+        if whole:
+            out[name] = _ci(whole)
+    return out
+
+
 def summarize(rows: list[dict[str, Any]], systems: tuple[str, ...]) -> dict[str, Any]:
     from sklearn.metrics import f1_score
 
@@ -103,6 +128,11 @@ def summarize(rows: list[dict[str, Any]], systems: tuple[str, ...]) -> dict[str,
                          for s in sorted({r["style"] for r in rows if r["style"]})},
             "recall_by_action": {a: _ci([float(r[system] == a) for r in rows if r["gold"] == a])
                                  for a in LABELS if any(r["gold"] == a for r in rows)},
+            "by_challenge": {c: _ci([float(r[system] == r["gold"]) for r in rows if r.get("challenge") == c])
+                             for c in sorted({r.get("challenge", "") for r in rows if r.get("kind") != "contrast"} - {""})},
+            "by_turn": {t: _ci([float(r[system] == r["gold"]) for r in rows if _turn_bucket(r) == t])
+                        for t in ("1", "2-3", "4+") if any(_turn_bucket(r) == t for r in rows)},
+            **_grouped(rows, system),
         }
         ms = [r.get(f"ms_{system}") for r in rows if r.get(f"ms_{system}") is not None]
         if ms:
@@ -173,6 +203,20 @@ def summary_markdown(report: dict[str, Any]) -> str:
                   "|---|" + "---|" * len(systems)]
         for k in styles:
             lines.append(f"| {k} | " + " | ".join(_cell(metrics[s]["by_style"].get(k, {})) for s in systems) + " |")
+    grouped = [(name, label) for name, label in (("pair_consistency", "Contrast pairs right on both sides"),
+                                                  ("conversation_success", "Conversations right on every turn"))
+               if any(name in metrics[s] for s in systems)]
+    if grouped:
+        lines += ["", "## Whole pairs and conversations", "", "| Measure | " + " | ".join(systems) + " |",
+                  "|---|" + "---|" * len(systems)]
+        for name, label in grouped:
+            lines.append(f"| {label} | " + " | ".join(_cell(metrics[s].get(name, {})) for s in systems) + " |")
+    for key, title in (("by_turn", "By turn in the conversation"), ("by_challenge", "By challenge")):
+        names = [k for k in dict.fromkeys(k for s in systems for k in metrics[s].get(key, {}))]
+        if names:
+            lines += ["", f"## {title}", "", "| | " + " | ".join(systems) + " |", "|---|" + "---|" * len(systems)]
+            for k in names:
+                lines.append(f"| {k} | " + " | ".join(_cell(metrics[s][key].get(k, {})) for s in systems) + " |")
     if "hybrid" in metrics:
         lines += ["", "## Recall by action (hybrid)", "", "| Action | recall |", "|---|---|"]
         for a, m in metrics["hybrid"]["recall_by_action"].items():

@@ -8,6 +8,7 @@ import json
 import tempfile
 from pathlib import Path
 import unittest
+import unittest.mock
 
 import numpy as np
 
@@ -276,6 +277,105 @@ class RouteEvalTests(unittest.TestCase):
                                  "metrics": metrics})
         self.assertIn("Unreviewed", text)
         self.assertIn("| hybrid |", text)
+
+
+class FakeWriterLLM:
+    """Writes numbered turns and contrast pairs, labels with a fixed action; counts calls."""
+
+    def __init__(self, label="chat"):
+        self.label = label
+        self.calls = 0
+
+    def structured(self, messages, schema, **kwargs):
+        self.calls += 1
+        fields = schema.model_fields
+        if "pairs" in fields:
+            return schema(pairs=[{"a": f"tin a {self.calls} {j}", "b": f"tin b {self.calls} {j}"} for j in range(3)])
+        if "messages" in fields:
+            n = int(messages[-1]["content"].split("Viết đúng ")[1].split()[0])
+            return schema(messages=[f"lượt {k} của hội thoại {self.calls}" for k in range(1, n + 1)])
+        return schema(reason="", action=self.label)
+
+
+class DialogSetTests(unittest.TestCase):
+    def test_plans_follow_the_screen_and_stay_balanced(self):
+        import random
+
+        from newsbot.eval.route_dialog import plan_conversation
+        from newsbot.router import LIST_ACTIONS
+
+        rng, counts = random.Random(0), {}
+        for _ in range(200):
+            steps = plan_conversation(rng, counts, rng.randint(4, 8), ["c1", "c2"], 0.5)
+            for s in steps:
+                if s["action"] in ("summarize", "show_article", "similar"):
+                    self.assertTrue(s["has_list"] or s["has_open"])
+                if s["action"] == "compare":
+                    self.assertTrue(s["has_list"])
+                if s["kind"] == "narrows_list":
+                    self.assertEqual(s["action"], s["last_action"])
+                    self.assertIn(s["action"], LIST_ACTIONS)
+        self.assertEqual(set(counts), set(LABELS))
+        self.assertLess(max(counts.values()) / min(counts.values()), 2.5)
+
+    def test_draft_resumes_labels_and_loads_with_the_first_set(self):
+        from newsbot.eval import route_dialog
+        from newsbot.eval.route_set import load_items
+        from tests.test_newsbot import make_corpus
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = load_settings(environ={"NEWSBOT__paths__data_root": tmp})
+            settings.paths.eval.mkdir(parents=True)
+            corpus = make_corpus()
+            llm = FakeWriterLLM()
+            convs = route_dialog.draft_conversations(corpus, settings, llm, "gen", 3)
+            calls = llm.calls
+            again = route_dialog.draft_conversations(corpus, settings, llm, "gen", 3)   # resumed from progress
+            self.assertEqual(llm.calls, calls)
+            self.assertEqual([(i.id, i.message) for i in convs], [(i.id, i.message) for i in again])
+            first = [i for i in convs if i.turn == 1]
+            self.assertEqual(len(first), 3)
+            self.assertTrue(all(not i.history for i in first))
+            later = next(i for i in convs if i.turn == 3)
+            self.assertEqual(len(later.history), 4)                                 # two user + two assistant turns
+            pairs = route_dialog.draft_pairs(corpus, settings, llm, "gen", 6)
+            self.assertEqual(len(pairs), 12)
+            self.assertEqual({len([p for p in pairs if p.group == g]) for g in {p.group for p in pairs}}, {2})
+            route_dialog.label(convs + pairs, settings, llm, "lab")
+            self.assertTrue(all(i.labeler_action == "chat" for i in convs + pairs))
+
+            # whole draft: files written, progress removed, conversations kept in one split
+            with unittest.mock.patch("newsbot.llm.get_llm", return_value=FakeWriterLLM()), \
+                 unittest.mock.patch("newsbot.runtime.unload_ollama_models"), \
+                 unittest.mock.patch("newsbot.models.get_embedder", return_value=HashEmbedder()):
+                route_dialog.draft(corpus, settings, conversations=4, pairs=6)
+            stats = json.loads((settings.paths.eval / "route_dialog_stats.json").read_text(encoding="utf-8"))
+            self.assertEqual(stats["conversations"], 4)
+            self.assertFalse(list(settings.paths.eval.glob("*.partial.jsonl")))
+            loaded = load_items(settings, checked_only=False)
+            for group in {i.group for i in loaded}:
+                self.assertEqual(len({i.split for i in loaded if i.group == group}), 1)
+            self.assertIn("earlier_turns", (settings.paths.eval / "route_dialog_review.csv").read_text(encoding="utf-8-sig"))
+
+    def test_pair_and_conversation_scores(self):
+        from newsbot.eval.route_eval import summarize, summary_markdown
+
+        def row(group, gold, pred, kind, turn=0, challenge=""):
+            return {"gold": gold, "hybrid": pred, "kind": kind, "style": "", "group": group, "turn": turn,
+                    "challenge": challenge}
+
+        rows = [row("ct1", "summarize", "summarize", "contrast"), row("ct1", "answer", "summarize", "contrast"),
+                row("ct2", "search", "search", "contrast"), row("ct2", "latest", "latest", "contrast"),
+                row("dg1", "search", "search", "conversation", 1), row("dg1", "summarize", "summarize", "conversation", 2, "x"),
+                row("dg2", "chat", "chat", "conversation", 1), row("dg2", "compare", "answer", "conversation", 4, "x")]
+        metrics = summarize(rows, ("hybrid",))["hybrid"]
+        self.assertEqual(metrics["pair_consistency"]["mean"], 0.5)
+        self.assertEqual(metrics["conversation_success"]["mean"], 0.5)
+        self.assertEqual(metrics["by_challenge"]["x"]["mean"], 0.5)
+        self.assertEqual(metrics["by_turn"]["4+"]["mean"], 0.0)
+        text = summary_markdown({"items": 8, "verified_items": 0, "chat_model": "m", "embedding_model": "e",
+                                 "metrics": {"hybrid": metrics}})
+        self.assertIn("Contrast pairs right on both sides", text)
 
 
 if __name__ == "__main__":

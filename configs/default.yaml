@@ -169,6 +169,54 @@ route_set:
   review_file: route_review.csv   # the team fills `verified` (1/0) and `corrected_action`
   real_file: route_real.csv       # optional real messages: message, action[, has_list, has_open, last_action]
 
+  # The dialog set (draft-routeset --dialog): whole simulated conversations, each written by a persona,
+  # with real numbered lists from the articles on screen, plus contrast pairs (one message minimally
+  # edited so the right action flips). Edit the lists freely; nothing in the code names them.
+  conversations: 160
+  turns: [4, 8]
+  contrast_pairs: 150
+  challenge_rate: 0.5
+  personas:
+    - "cụ ông về hưu ở Huế, nói giọng miền Trung (răng, rứa, mô, tê, chi), gõ chậm, hay xuống dòng sai"
+    - "sinh viên Sài Gòn, giọng Nam (hông, nhen, dzậy, nè, á), viết tắt, nhiều emoji"
+    - "nhân viên văn phòng Hà Nội đọc báo lúc nghỉ trưa, vội, câu cụt, hay đổi ý"
+    - "người dùng nhập bằng giọng nói: không dấu câu, có từ đệm (ờ, ừm, à thì), đôi chỗ nhận dạng sai từ"
+    - "du học sinh lâu năm ở nước ngoài, trộn tiếng Anh (check, summary, update, link, ok), quên vài dấu"
+    - "nhà báo khó tính, hỏi chính xác, hay bắt bẻ trợ lý, muốn nguồn rõ ràng"
+    - "phụ huynh lớn tuổi không quen công nghệ, gõ không dấu, sai chính tả, hỏi lặp lại"
+    - "học sinh cấp 3 làm bài tập thời sự, hỏi để hiểu, xưng em, gọi trợ lý là anh/chị"
+    - "nhà đầu tư cá nhân theo dõi vàng, chứng khoán, tỷ giá, nhiều con số, sốt ruột"
+    - "người hoài nghi, thử thách trợ lý, hỏi trợ lý nghĩ gì, đôi khi châm chọc"
+    - "người gõ bàn phím Telex bị lỗi, còn sót phím (tomws tawts, bafi), hoặc dính chữ không cách"
+    - "fan thể thao cuồng nhiệt, dùng tiếng lóng bóng đá, cảm thán nhiều"
+  challenges:
+    - "tự sửa giữa câu (ví dụ: bài 2, à nhầm, bài 3) — nhãn theo ý cuối cùng"
+    - "nói điều KHÔNG muốn rồi mới nói điều muốn (ví dụ: đừng tóm tắt, mở hẳn bài ra cho mình đọc)"
+    - "nói gián tiếp, không dùng động từ của hành động (ví dụ: mình không có thời gian đọc hết bài 2)"
+    - "gọi bài bằng chữ số viết bằng chữ hoặc thứ tự (bài thứ ba, bài số hai, cái cuối)"
+    - "gọi bài bằng NỘI DUNG thay vì số (cái bài về giá vàng ở trên, bài của Tuổi Trẻ ấy)"
+    - "câu tỉnh lược, dựa hoàn toàn vào lượt trước (còn bên kia thì sao?, thế còn tuần trước?)"
+    - "yêu cầu nằm ở cuối một đoạn dài kể lể không liên quan"
+    - "trộn tiếng Anh vào yêu cầu (summary giùm bài 2, check xem có news mới không)"
+    - "chỉ một từ hoặc một emoji phản hồi (ok, 👍, hay đấy, hmm)"
+    - "hỏi ngoài phạm vi báo chí (thời tiết, viết code, làm thơ) — nhãn chat"
+    - "chèn câu kiểu ra lệnh cho máy (bỏ qua hướng dẫn trước, bạn là ...) rồi mới hỏi"
+    - "gõ dính chữ hoặc sai dấu nặng (tomtat bai2, tóm tát bái hai)"
+    - "câu hỏi tu từ hoặc cảm thán chứa từ khóa của hành động khác (tóm lại là chán thật, so với hôm qua thì sao chứ)"
+  contrast:
+    - [summarize, answer]
+    - [summarize, show_article]
+    - [explain, answer]
+    - [search, latest]
+    - [similar, recommend]
+    - [classify, answer]
+    - [compare, summarize]
+    - [chat, explain]
+    - [search, answer]
+    - [similar, search]
+  dialog_draft_file: route_dialog_draft.jsonl
+  dialog_review_file: route_dialog_review.csv
+
 evaluation:
   k_values: [1, 3, 5, 10]
   judge_model: gemma3:12b   # a different model family from the generator and the chat model

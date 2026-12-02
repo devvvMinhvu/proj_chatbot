@@ -60,12 +60,18 @@ def cmd_build_index(args) -> None:
 
     build_index(force=args.force)
     s = get_settings()
-    if (s.paths.eval / s.route_set.draft_file).exists():
+    if any((s.paths.eval / f).exists() for f in (s.route_set.draft_file, s.route_set.dialog_draft_file)):
         cmd_train_router(args)
 
 
 def cmd_draft_routeset(args) -> None:
     from newsbot.corpus import Corpus
+
+    if args.dialog:
+        from newsbot.eval.route_dialog import draft as draft_dialog
+
+        draft_dialog(Corpus.load(), conversations=args.conversations, pairs=args.pairs)
+        return
     from newsbot.eval.route_set import draft
 
     draft(Corpus.load(), n=args.n)
@@ -176,6 +182,9 @@ def main(argv: list[str] | None = None) -> None:
     p.set_defaults(func=cmd_draft_evalset)
     p = sub.add_parser("draft-routeset")
     p.add_argument("--n", type=int, default=None)
+    p.add_argument("--dialog", action="store_true", help="conversations and contrast pairs instead of single messages")
+    p.add_argument("--conversations", type=int, default=None)
+    p.add_argument("--pairs", type=int, default=None)
     p.set_defaults(func=cmd_draft_routeset)
     sub.add_parser("train-router").set_defaults(func=cmd_train_router)
     p = sub.add_parser("evaluate-router")
